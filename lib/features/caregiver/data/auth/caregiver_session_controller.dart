@@ -213,21 +213,19 @@ class CaregiverSessionController extends ChangeNotifier
   Future<void> clearInvalidSession() => _clearLocalSession();
 
   Future<void> _syncMonitoringForSession(StoredSession? session) async {
-  try {
-    if (session?.type == SessionType.elderlyPatient &&
-        session?.patientId != null) {
-      await MonitoringService.start(
-        accessToken: session!.token,
-        patientId: session.patientId!,
-      );
-    } else {
-      await MonitoringService.stop();
+    try {
+      if (session?.type == SessionType.elderlyPatient &&
+          session?.patientId != null) {
+        await MonitoringService.start(
+          accessToken: session!.token,
+          patientId: session.patientId!,
+        );
+      } else {
+        await MonitoringService.stop();
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Monitoring service sync failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
     }
-  } catch (error, stackTrace) {
-    debugPrint('Monitoring service sync failed: $error');
-    debugPrintStack(stackTrace: stackTrace);
   }
-}
-
-
 }

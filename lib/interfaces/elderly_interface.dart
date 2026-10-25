@@ -208,8 +208,6 @@ class _ElderlyInterfaceState extends State<ElderlyInterface>
             measuredAt: data.measuredAt,
           );
         });
-
-        unawaited(deviceStatusApiService.sendWatchStatus(data));
       },
       onSleepUpdated: (SleepData data) {
         if (!mounted) return;

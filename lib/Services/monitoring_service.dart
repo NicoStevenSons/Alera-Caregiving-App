@@ -13,14 +13,11 @@ class MonitoringService {
     required String accessToken,
     required String patientId,
   }) async {
-    await _channel.invokeMethod<bool>(
-      'startMonitoring',
-      {
-        'accessToken': accessToken,
-        'patientId': patientId,
-        'baseUrl': AppConfig.backendBaseUrl,
-      },
-    );
+    await _channel.invokeMethod<bool>('startMonitoring', {
+      'accessToken': accessToken,
+      'patientId': patientId,
+      'baseUrl': AppConfig.backendBaseUrl,
+    });
   }
 
   static Future<void> stop() async {

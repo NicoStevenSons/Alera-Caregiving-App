@@ -2,17 +2,19 @@ import 'package:flutter/foundation.dart';
 import 'dart:async';
 
 import '../features/elderly/data/api/activity_data_api_service.dart';
+import '../features/elderly/data/api/health_event_api_service.dart';
+
 import 'activity_data_mapper.dart';
 
 import '../config/app_config.dart';
+
 import '../models/device_status_data.dart';
 import '../models/heart_rate_data.dart';
 import '../models/sleep_data.dart';
 import '../models/spo2_data.dart';
 import '../models/steps_data.dart';
+
 import 'fifo_upload_service.dart';
-import '../features/elderly/data/api/health_event_api_service.dart';
-import 'health_event_mapper.dart';
 import 'upload_queue_service.dart';
 import 'watch_payload_service.dart';
 
@@ -149,26 +151,15 @@ class WatchListenerController {
 
     if (bpm == null || bpm <= 0 || measuredAt == null || data.status != 1) {
       debugPrint(
-        'Heart-rate reading not queued: '
+        'Heart-rate reading not uploaded: '
         'invalid or still measuring.',
       );
       return;
     }
 
-    final Map<String, dynamic> backendPayload = HealthEventMapper.mapHeartRate(
-      patientId: healthEventApiService.patientId,
-      heartRateBpm: bpm,
-      recordedAt: measuredAt,
-      rawPayload: data.toJson(),
-    );
-
-    final int localId = await uploadQueueService.enqueue(
-      metricType: 'HEART_RATE',
-      payload: backendPayload,
-    );
-
-    debugPrint('HR saved locally. Queue ID: $localId');
-
+    //the native Android now owns durable HR persistence
+    //while flutter only asks the existing FIFO uploader to process
+    //the row that native code has already inserted
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();
     }
@@ -184,40 +175,13 @@ class WatchListenerController {
         percent <= 0 ||
         measuredAt == null ||
         data.status != 2) {
-      final int localId = await uploadQueueService.enqueue(
-        metricType: 'SPO2',
-        payload: data.toJson(),
-        queueStatus: 'FAILED_MEASUREMENT',
-        lastError:
-            'SpO2 measurement failed or incomplete. '
-            'status=${data.status}',
-      );
-
       debugPrint(
-        'Failed SpO₂ reading saved locally. '
-        'Queue ID: $localId, '
-        'status: ${data.status}',
+        'SpO₂ reading not uploaded: '
+        'failed or incomplete measurement. '
+        'Native persistence owns the local record.',
       );
-
       return;
     }
-
-    final Map<String, dynamic> backendPayload = HealthEventMapper.mapSpO2(
-      patientId: healthEventApiService.patientId,
-      spo2Percent: percent,
-      recordedAt: measuredAt,
-      rawPayload: data.toJson(),
-    );
-
-    final int localId = await uploadQueueService.enqueue(
-      metricType: 'SPO2',
-      payload: backendPayload,
-    );
-
-    debugPrint(
-      'Valid SpO₂ saved locally. '
-      'Queue ID: $localId',
-    );
 
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();

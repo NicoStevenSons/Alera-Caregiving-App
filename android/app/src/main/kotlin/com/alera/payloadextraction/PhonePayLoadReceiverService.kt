@@ -19,7 +19,14 @@ class PhonePayloadReceiverService : WearableListenerService() {
             "AleraPhoneReceiver",
             "Payload: $payloadJson"
         )
-        
-         PayloadEventBridge.sendPayload(payloadJson)
+
+        NativeWatchPayloadStore.persist(
+            applicationContext,
+            payloadJson
+        )
+
+        PayloadEventBridge.sendPayload(
+            payloadJson
+        )
     }
 }

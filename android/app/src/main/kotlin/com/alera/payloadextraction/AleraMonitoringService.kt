@@ -31,6 +31,9 @@ class AleraMonitoringService : Service() {
         private const val HEARTBEAT_TAG =
             "AleraHeartbeat"
 
+        private const val WATCH_STATUS_TAG =
+            "AleraWatchStatusUpload"
+
         private const val CHANNEL_ID =
             "alera_monitoring_channel"
 
@@ -66,11 +69,11 @@ class AleraMonitoringService : Service() {
     @Volatile
     private var baseUrl: String? = null
 
-    private val heartbeatExecutor =
-        Executors.newSingleThreadScheduledExecutor()
+    private val heartbeatExecutor = Executors.newSingleThreadScheduledExecutor()
 
-    private var heartbeatFuture:
-        ScheduledFuture<*>? = null
+    private var lastUploadedWatchStatusMeasuredAt:String? = null
+
+    private var heartbeatFuture: ScheduledFuture<*>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -97,11 +100,8 @@ class AleraMonitoringService : Service() {
                 )
 
                 stopHeartbeat()
-
-                stopForeground(
-                    STOP_FOREGROUND_REMOVE
-                )
-
+                MonitoringSessionStore.clear(applicationContext)
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf(startId)
 
                 return START_NOT_STICKY
@@ -150,14 +150,20 @@ class AleraMonitoringService : Service() {
                             "data is missing"
                     )
 
+                    MonitoringSessionStore.clear(applicationContext)
                     stopSelf(startId)
-
                     return START_NOT_STICKY
+                    
                 }
 
                 accessToken = newAccessToken
                 patientId = newPatientId
                 baseUrl = newBaseUrl
+
+                MonitoringSessionStore.savePatientId(
+                    applicationContext,
+                    newPatientId
+                )
 
                 Log.d(
                     TAG,
@@ -214,6 +220,7 @@ class AleraMonitoringService : Service() {
             heartbeatExecutor.scheduleAtFixedRate(
                 {
                     sendPhoneHeartbeat()
+                    sendLatestWatchStatus()
                 },
                 0L,
                 HEARTBEAT_INTERVAL_SECONDS,
@@ -505,4 +512,248 @@ class AleraMonitoringService : Service() {
             )
             .build()
     }
+
+    private fun sendLatestWatchStatus() {
+        val token =
+            accessToken
+
+        val currentPatientId =
+        patientId
+
+        val currentBaseUrl =
+            baseUrl
+
+        if (
+            token.isNullOrBlank() ||
+            currentPatientId.isNullOrBlank() ||
+            currentBaseUrl.isNullOrBlank()
+        ) {
+            Log.w(
+                WATCH_STATUS_TAG,
+                "Watch status upload skipped: " +
+                    "patient session unavailable"
+            )
+
+            return
+        }
+
+        val savedPayload =
+            NativeWatchStatusStore.read(
+                applicationContext
+            ) ?: return
+
+        try {
+            val raw =
+                JSONObject(savedPayload)
+
+            val measuredAt =
+                raw.optString(
+                    "measured_at"
+                )
+                    .takeIf {
+                        it.isNotBlank()
+                    }
+                    ?: return
+
+
+            if (
+                measuredAt ==
+                lastUploadedWatchStatusMeasuredAt
+            ) {
+                return
+            }
+
+            val connectionStatus =
+                if (
+                    !raw.has(
+                        "connected_to_phone"
+                    ) ||
+                    raw.isNull(
+                        "connected_to_phone"
+                    )
+                ) {
+                    "UNKNOWN"
+                } else if (
+                    raw.optBoolean(
+                        "connected_to_phone"
+                    )
+                ) {
+                    "CONNECTED"
+                } else {
+                    "DISCONNECTED"
+                }
+
+            val backendPayload =
+                JSONObject().apply {
+                    put(
+                        "patient_id",
+                        currentPatientId
+                    )
+
+                    put(
+                        "device_type",
+                        "WATCH"
+                    )
+
+                    put(
+                        "connection_status",
+                        connectionStatus
+                    )
+
+                    put(
+                        "reported_at",
+                        measuredAt
+                    )
+
+                    if (
+                        raw.has("device_name") &&
+                        !raw.isNull("device_name")
+                    ) {
+                        put(
+                            "device_name",
+                            raw.getString(
+                                "device_name"
+                            )
+                        )
+                    }
+
+                    if (
+                        raw.has("device_model") &&
+                        !raw.isNull("device_model")
+                    ) {
+                        put(
+                            "device_model",
+                            raw.getString(
+                                "device_model"
+                            )
+                        )
+                    }
+
+                    if (
+                        raw.has("battery_percent") &&
+                        !raw.isNull("battery_percent")
+                    ) {
+                        put(
+                            "battery_percent",
+                            raw.getInt(
+                                "battery_percent"
+                            )
+                        )
+                    }
+
+                    if (
+                        raw.has("is_worn") &&
+                        !raw.isNull("is_worn")
+                    ) {
+                        put(
+                            "is_worn",
+                            raw.getBoolean(
+                                "is_worn"
+                            )
+                        )
+                    }
+                }
+
+            var connection:
+                HttpURLConnection? = null
+
+            try {
+                val endpoint =
+                    currentBaseUrl
+                        .trimEnd('/') +
+                        "/api/v1/device-status"
+
+                connection =
+                    URL(endpoint)
+                        .openConnection() as HttpURLConnection
+
+                connection.requestMethod =
+                    "POST"
+
+                connection.connectTimeout =
+                    15_000
+
+                connection.readTimeout =
+                    15_000
+
+                connection.doOutput =
+                    true
+
+                connection.setRequestProperty(
+                    "Authorization",
+                    "Bearer $token"
+                )
+
+                connection.setRequestProperty(
+                    "Content-Type",
+                    "application/json"
+                )
+
+                val body =
+                    backendPayload
+                        .toString()
+                        .toByteArray(
+                            Charsets.UTF_8
+                        )
+
+                connection.setFixedLengthStreamingMode(
+                    body.size
+                )
+
+                connection.outputStream.use {
+                    output ->
+                    output.write(body)
+                }
+
+                val statusCode =
+                    connection.responseCode
+
+                Log.d(
+                    WATCH_STATUS_TAG,
+                    "Watch status response: " +
+                        "$statusCode, battery=" +
+                        raw.optString(
+                            "battery_percent",
+                            "unknown"
+                        ) +
+                        "%, worn=" +
+                        raw.optString(
+                            "is_worn",
+                            "unknown"
+                        )
+                )
+
+                val stream =
+                    if (
+                        statusCode in 200..299
+                    ) {
+                        connection.inputStream
+                    } else {
+                        connection.errorStream
+                    }
+
+                stream?.use {
+                    it.readBytes()
+                }
+
+                if (
+                    statusCode in 200..299
+                ) {
+                    lastUploadedWatchStatusMeasuredAt =
+                        measuredAt
+                }
+
+            } finally {
+                connection?.disconnect()
+            }
+
+        } catch (exception: Exception) {
+            Log.e(
+                WATCH_STATUS_TAG,
+                "Watch status upload failed",
+                exception
+            )
+        }
+    }
+
 }
