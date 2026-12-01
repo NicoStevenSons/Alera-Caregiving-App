@@ -1,8 +1,10 @@
 class AppConfig {
   const AppConfig._();
 
-  static const String backendBaseUrl =
-      'https://alera-backend-i1ui.onrender.com';
+  static const String backendBaseUrl = String.fromEnvironment(
+    'ALERA_BACKEND_BASE_URL',
+    defaultValue: 'https://alera-backend-i1ui.onrender.com',
+  );
 
   static const String supabaseUrl = 'https://hqqvktqfnjjuqxkabctu.supabase.co';
 

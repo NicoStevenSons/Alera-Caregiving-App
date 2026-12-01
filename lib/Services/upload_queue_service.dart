@@ -1,11 +1,15 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../database/alera_database.dart';
 
 class UploadQueueService {
   final AleraDatabase _aleraDatabase = AleraDatabase.instance;
+  static final ValueNotifier<int> _successfulUploads = ValueNotifier<int>(0);
+  ValueListenable<int> get successfulUploads => _successfulUploads;
 
   Future<int> enqueue({
     required String metricType,
@@ -57,7 +61,12 @@ class UploadQueueService {
   Future<void> deleteById(int id) async {
     final Database db = await _aleraDatabase.database;
 
-    await db.delete('upload_queue', where: 'id = ?', whereArgs: [id]);
+    final deleted = await db.delete(
+      'upload_queue',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (deleted > 0) _successfulUploads.value++;
   }
 
   Future<void> updateFailure({
