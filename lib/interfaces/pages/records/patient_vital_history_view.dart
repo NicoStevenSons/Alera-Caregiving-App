@@ -3,9 +3,12 @@ import 'package:flutter/material.dart';
 import '../../../Services/upload_queue_service.dart';
 import '../../../config/app_config.dart';
 import '../../../design_system/widgets/alera_back_button.dart';
+import '../../../design_system/widgets/alera_card.dart';
 import '../../../design_system/widgets/alera_loader.dart';
 import '../../../features/caregiver/data/auth/caregiver_session_controller.dart';
 import '../../../features/caregiver/data/auth/caregiver_token_store.dart';
+import '../../../features/caregiver/data/api/dto/vital_trend_dto.dart';
+import '../../../features/caregiver/presentation/vitals/widgets/vital_trend_chart.dart';
 import '../../../features/elderly/data/api/health_event_api_service.dart';
 import '../../../features/elderly/presentation/widgets/clear_pending_queue_button.dart';
 import '../../../features/elderly/presentation/widgets/elderly_widgets.dart';
@@ -229,16 +232,18 @@ class _PatientVitalHistoryViewState extends State<PatientVitalHistoryView> {
                     'New readings will appear here once your watch sends them.',
               )
             else
-              for (final reading in _readings)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: ElderlyReadingRow(
-                    icon: icon,
-                    color: color,
-                    value: '${reading.value.round()} ${_heart ? 'BPM' : '%'}',
-                    caption: elderlyFriendlyDateTime(reading.recordedAt),
-                  ),
+              AleraCard(
+                child: VitalTrendChart.readings(
+                  metric: _heart
+                      ? VitalTrendMetric.heartRate
+                      : VitalTrendMetric.spo2,
+                  unit: _heart ? 'BPM' : '%',
+                  readings: [
+                    for (final reading in _readings.reversed)
+                      (recordedAt: reading.recordedAt, value: reading.value),
+                  ],
                 ),
+              ),
             if (_readings.isNotEmpty) ...[
               if (_error != null) _retry(_moreFailed ? _loadMore : _reload),
               if (_loadingMore)

@@ -4,6 +4,7 @@ import 'package:alera/features/caregiver/data/auth/caregiver_session_controller.
 import 'package:alera/features/caregiver/data/auth/caregiver_token_store.dart';
 import 'package:alera/features/elderly/data/api/health_event_api_service.dart';
 import 'package:alera/interfaces/pages/records/patient_vital_history_view.dart';
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,7 +49,7 @@ class _Api extends HealthEventApiService {
   }
 }
 
-PatientVitalHistoryPage page(List<int> values, [String? cursor]) =>
+PatientVitalHistoryPage page(List<num> values, [String? cursor]) =>
     PatientVitalHistoryPage(
       items: values
           .map(
@@ -72,6 +73,9 @@ void main() {
     await result.restoreSession();
     return result;
   }
+
+  LineChartData chart(WidgetTester tester) =>
+      tester.widget<LineChart>(find.byType(LineChart)).data;
 
   testWidgets('loads, refreshes after upload, pages, and reloads on reopen', (
     tester,
@@ -98,20 +102,28 @@ void main() {
     expect(find.text('No readings yet'), findsWidgets);
     await queue.deleteById(1);
     await tester.pumpAndSettle();
-    expect(find.text('78 BPM'), findsOneWidget);
-    await tester.tap(find.text('Load more readings'));
+    expect(chart(tester).lineBarsData.single.spots.last.y, 78);
+    final singleReading = chart(tester).lineBarsData.single;
+    expect(singleReading.spots, hasLength(1));
+    expect(singleReading.dotData.show, isTrue);
+    final loadMore = find.text('Load more readings');
+    await tester.ensureVisible(loadMore);
+    await tester.tap(loadMore);
     await tester.pumpAndSettle();
-    expect(find.text('77 BPM'), findsOneWidget);
+    expect(chart(tester).lineBarsData.single.spots.map((spot) => spot.y), [
+      77,
+      78,
+    ]);
     await tester.pumpWidget(const MaterialApp(home: SizedBox()));
     await tester.pumpWidget(screen());
     await tester.pumpAndSettle();
-    expect(find.text('78 BPM'), findsOneWidget);
+    expect(chart(tester).lineBarsData.single.spots.last.y, 78);
     expect(api.calls, [null, null, 'cursor', null]);
   });
 
   testWidgets('clears history after session change', (tester) async {
     final session = (await tester.runAsync(makeSession))!;
-    final api = _Api()..pages.add(page([97]));
+    final api = _Api()..pages.add(page([97.25]));
     await tester.pumpWidget(
       MaterialApp(
         home: PatientVitalHistoryView(
@@ -123,9 +135,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('97 %'), findsOneWidget);
+    expect(chart(tester).lineBarsData.single.spots.single.y, 97.25);
     await tester.runAsync(session.clearInvalidSession);
     await tester.pumpAndSettle();
-    expect(find.text('97 %'), findsNothing);
+    expect(find.byType(LineChart), findsNothing);
   });
 }

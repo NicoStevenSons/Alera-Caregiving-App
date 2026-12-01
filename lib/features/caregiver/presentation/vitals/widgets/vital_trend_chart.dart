@@ -5,14 +5,64 @@ import '../../../data/api/dto/vital_trend_dto.dart';
 import '../../../../../design_system/alera_typography.dart';
 
 class VitalTrendChart extends StatelessWidget {
-  final VitalTrendDto trend;
+  final VitalTrendDto? _trend;
+  final List<({DateTime recordedAt, num value})> _readings;
+  final String? _historyUnit;
+  String get _unit => _trend?.unit ?? _historyUnit!;
   final VitalTrendMetric metric;
 
-  const VitalTrendChart({super.key, required this.trend, required this.metric});
+  const VitalTrendChart({
+    super.key,
+    required VitalTrendDto trend,
+    required this.metric,
+  }) : _trend = trend,
+       _readings = const [],
+       _historyUnit = null;
+
+  const VitalTrendChart.readings({
+    super.key,
+    required List<({DateTime recordedAt, num value})> readings,
+    required this.metric,
+    required String unit,
+  }) : _readings = readings,
+       _historyUnit = unit,
+       _trend = null;
+
+  bool get _isHistory => _trend == null;
+
+  DateTime get _fromAt {
+    if (_trend case final trend?) return trend.fromAt;
+    final first = _readings.first.recordedAt;
+    final span = _readings.last.recordedAt.difference(first);
+    final padding = span < const Duration(minutes: 1)
+        ? const Duration(seconds: 30)
+        : span ~/ 20;
+    return first.subtract(padding);
+  }
+
+  DateTime get _toAt {
+    if (_trend case final trend?) return trend.toAt;
+    final first = _readings.first.recordedAt;
+    final last = _readings.last.recordedAt;
+    return last.add(first.difference(_fromAt));
+  }
+
+  List<VitalTrendPointDto> get _points => _trend?.points ?? [
+    for (final reading in _readings)
+      VitalTrendPointDto(
+        recordedAt: reading.recordedAt,
+        value: reading.value.toDouble(),
+        minimum: reading.value.toDouble(),
+        maximum: reading.value.toDouble(),
+        readingCount: 1,
+        severity: VitalTrendSeverity.unknown,
+      ),
+  ];
 
   @override
   Widget build(BuildContext context) {
-    if (trend.points.isEmpty) {
+    final points = _points;
+    if (points.isEmpty) {
       return const SizedBox.shrink();
     }
 
@@ -21,13 +71,13 @@ class VitalTrendChart extends StatelessWidget {
       VitalTrendMetric.spo2 => const Color(0xFF9378F1),
     };
 
-    final segments = _segments();
-    final normalMin = trend.thresholds.normalMin;
-    final normalMax = trend.thresholds.normalMax;
+    final segments = _isHistory ? [points] : _segments(points);
+    final normalMin = _trend?.thresholds.normalMin;
+    final normalMax = _trend?.thresholds.normalMax;
     final hasNormalRange =
         normalMin != null && normalMax != null && normalMin <= normalMax;
 
-    final values = trend.points
+    final values = points
         .expand((point) => [point.minimum, point.maximum])
         .toList();
 
@@ -57,7 +107,7 @@ class VitalTrendChart extends StatelessWidget {
           child: LineChart(
             LineChartData(
               minX: 0,
-              maxX: _xFor(trend.toAt),
+              maxX: _xFor(_toAt),
               minY: minY,
               maxY: maxY,
 
@@ -117,8 +167,10 @@ class VitalTrendChart extends StatelessWidget {
                     showTitles: true,
                     reservedSize: 32,
                     interval: _bottomInterval(),
+                    minIncluded: !_isHistory,
+                    maxIncluded: !_isHistory,
                     getTitlesWidget: (value, meta) {
-                      final time = trend.fromAt.add(
+                      final time = _fromAt.add(
                         Duration(milliseconds: (value * 1000).round()),
                       );
 
@@ -140,11 +192,15 @@ class VitalTrendChart extends StatelessWidget {
                 handleBuiltInTouches: true,
                 getTouchedSpotIndicator: (barData, spotIndexes) {
                   return spotIndexes.map((spotIndex) {
-                    final spot = barData.spots[spotIndex];
-                    final point = trend.points.firstWhere(
-                      (candidate) => _xFor(candidate.recordedAt) == spot.x,
-                    );
-                    final color = _severityColor(point.severity, lineColor);
+                    final color = _isHistory
+                        ? lineColor
+                        : _severityColor(
+                            points.firstWhere(
+                              (point) => _xFor(point.recordedAt) ==
+                                  barData.spots[spotIndex].x,
+                            ).severity,
+                            lineColor,
+                          );
 
                     return TouchedSpotIndicatorData(
                       FlLine(
@@ -170,7 +226,10 @@ class VitalTrendChart extends StatelessWidget {
                       final point = segments[spot.barIndex][spot.spotIndex];
 
                       return LineTooltipItem(
-                        'Average: ${_formatValue(point.value)} ${trend.unit}\n'
+                        _isHistory
+                            ? '${_formatHistoryValue(point.value)} $_unit\n'
+                                  '${_historyTimestamp(point.recordedAt)}'
+                            : 'Average: ${_formatValue(point.value)} $_unit\n'
                         'Low: ${_formatValue(point.minimum)}  '
                         'High: ${_formatValue(point.maximum)}\n'
                         'Readings: ${point.readingCount}\n'
@@ -197,7 +256,7 @@ class VitalTrendChart extends StatelessWidget {
                               FlSpot(_xFor(point.recordedAt), point.value),
                         )
                         .toList(),
-                    isCurved: true,
+                    isCurved: !_isHistory,
                     preventCurveOverShooting: true,
                     color: lineColor,
                     barWidth: 3,
@@ -205,6 +264,7 @@ class VitalTrendChart extends StatelessWidget {
                     dotData: FlDotData(
                       show: true,
                       checkToShowDot: (spot, _) {
+                        if (_isHistory) return true;
                         final point = segment.firstWhere(
                           (candidate) => _xFor(candidate.recordedAt) == spot.x,
                         );
@@ -230,7 +290,7 @@ class VitalTrendChart extends StatelessWidget {
                       },
                     ),
                     belowBarData: BarAreaData(
-                      show: true,
+                      show: !_isHistory || segment.length > 1,
                       gradient: LinearGradient(
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
@@ -245,26 +305,27 @@ class VitalTrendChart extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 10),
-        Wrap(
-          alignment: WrapAlignment.center,
-          runAlignment: WrapAlignment.center,
-          spacing: 10,
-          runSpacing: 6,
-          children: [
-            if (hasNormalRange)
-              _TrendLegendItem(
-                color: const Color(0xFF55B982),
-                label:
-                    'Normal range (${_formatValue(normalMin)}–'
-                    '${_formatValue(normalMax)} ${trend.unit})',
-                isRange: true,
-              ),
-            _TrendLegendItem(color: lineColor, label: 'Normal'),
-            const _TrendLegendItem(color: Color(0xFFFFB900), label: 'Warning'),
-            const _TrendLegendItem(color: Color(0xFFFF6467), label: 'Critical'),
-          ],
-        ),
+        if (!_isHistory) const SizedBox(height: 10),
+        if (!_isHistory)
+          Wrap(
+            alignment: WrapAlignment.center,
+            runAlignment: WrapAlignment.center,
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              if (hasNormalRange)
+                _TrendLegendItem(
+                  color: const Color(0xFF55B982),
+                  label:
+                      'Normal range (${_formatValue(normalMin)}–'
+                      '${_formatValue(normalMax)} $_unit)',
+                  isRange: true,
+                ),
+              _TrendLegendItem(color: lineColor, label: 'Normal'),
+              const _TrendLegendItem(color: Color(0xFFFFB900), label: 'Warning'),
+              const _TrendLegendItem(color: Color(0xFFFF6467), label: 'Critical'),
+            ],
+          ),
       ],
     );
   }
@@ -278,11 +339,13 @@ class VitalTrendChart extends StatelessWidget {
   }
 
   double _xFor(DateTime time) {
-    return time.difference(trend.fromAt).inMilliseconds / 1000;
+    final offset = time.difference(_fromAt);
+    return _isHistory ? offset.inMicroseconds / 1000000 : offset.inMilliseconds / 1000;
   }
 
   double _bottomInterval() {
-    return switch (trend.range) {
+    if (_isHistory) return _xFor(_toAt) / 3;
+    return switch (_trend?.range) {
       '24h' => const Duration(hours: 6).inSeconds.toDouble(),
       '7d' => const Duration(days: 2).inSeconds.toDouble(),
       '30d' => const Duration(days: 7).inSeconds.toDouble(),
@@ -293,7 +356,14 @@ class VitalTrendChart extends StatelessWidget {
   String _axisLabel(DateTime value) {
     final local = value.toLocal();
 
-    return switch (trend.range) {
+    if (_isHistory) {
+      return _toAt.difference(_fromAt) >= const Duration(days: 1)
+          ? '${local.month}/${local.day}'
+          : '${local.hour.toString().padLeft(2, '0')}:'
+                '${local.minute.toString().padLeft(2, '0')}';
+    }
+
+    return switch (_trend?.range) {
       '24h' => '${local.hour.toString().padLeft(2, '0')}:00',
 
       '7d' || '30d' => '${local.month}/${local.day}',
@@ -305,6 +375,12 @@ class VitalTrendChart extends StatelessWidget {
   String _formatValue(double value) {
     return value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
   }
+
+  String _formatHistoryValue(double value) =>
+      value % 1 == 0 ? value.toStringAsFixed(0) : value.toString();
+
+  String _historyTimestamp(DateTime value) =>
+      value.toLocal().toIso8601String().replaceFirst('T', ' ');
 
   String _severityLabel(VitalTrendSeverity severity) {
     return switch (severity) {
@@ -318,7 +394,7 @@ class VitalTrendChart extends StatelessWidget {
   String _tooltipPeriod(DateTime value) {
     final local = value.toLocal();
 
-    if (trend.resolution == '1h') {
+    if (_trend?.resolution == '1h') {
       final end = local.add(const Duration(hours: 1));
       return '${local.month}/${local.day}/${local.year} • '
           '${_clockTime(local)}–${_clockTime(end)}';
@@ -334,15 +410,15 @@ class VitalTrendChart extends StatelessWidget {
     return '$hour:${value.minute.toString().padLeft(2, '0')} $period';
   }
 
-  List<List<VitalTrendPointDto>> _segments() {
-    final points = [...trend.points]
+  List<List<VitalTrendPointDto>> _segments(List<VitalTrendPointDto> readings) {
+    final points = [...readings]
       ..sort((a, b) => a.recordedAt.compareTo(b.recordedAt));
 
     if (points.isEmpty) {
       return const [];
     }
 
-    final expectedGap = switch (trend.resolution) {
+    final expectedGap = switch (_trend?.resolution) {
       '1h' => const Duration(hours: 1),
       '1d' => const Duration(days: 1),
       _ => const Duration(hours: 1),
