@@ -7,8 +7,18 @@ import '../../../../../design_system/alera_typography.dart';
 class VitalTrendChart extends StatelessWidget {
   final VitalTrendDto trend;
   final VitalTrendMetric metric;
+  final bool showAllDots;
+  final bool showLegend;
+  final String Function(VitalTrendPointDto point)? tooltipBuilder;
 
-  const VitalTrendChart({super.key, required this.trend, required this.metric});
+  const VitalTrendChart({
+    super.key,
+    required this.trend,
+    required this.metric,
+    this.showAllDots = false,
+    this.showLegend = true,
+    this.tooltipBuilder,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -170,12 +180,14 @@ class VitalTrendChart extends StatelessWidget {
                       final point = segments[spot.barIndex][spot.spotIndex];
 
                       return LineTooltipItem(
-                        'Average: ${_formatValue(point.value)} ${trend.unit}\n'
-                        'Low: ${_formatValue(point.minimum)}  '
-                        'High: ${_formatValue(point.maximum)}\n'
-                        'Readings: ${point.readingCount}\n'
-                        'Highest severity: ${_severityLabel(point.severity)}\n'
-                        '${_tooltipPeriod(point.recordedAt)}',
+                        tooltipBuilder?.call(point) ??
+                            'Average: ${_formatValue(point.value)} ${trend.unit}\n'
+                                'Low: ${_formatValue(point.minimum)}  '
+                                'High: ${_formatValue(point.maximum)}\n'
+                                'Readings: ${point.readingCount}\n'
+                                'Highest severity: '
+                                '${_severityLabel(point.severity)}\n'
+                                '${_tooltipPeriod(point.recordedAt)}',
                         const TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.w600,
@@ -205,6 +217,7 @@ class VitalTrendChart extends StatelessWidget {
                     dotData: FlDotData(
                       show: true,
                       checkToShowDot: (spot, _) {
+                        if (showAllDots) return true;
                         final point = segment.firstWhere(
                           (candidate) => _xFor(candidate.recordedAt) == spot.x,
                         );
@@ -245,26 +258,34 @@ class VitalTrendChart extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 10),
-        Wrap(
-          alignment: WrapAlignment.center,
-          runAlignment: WrapAlignment.center,
-          spacing: 10,
-          runSpacing: 6,
-          children: [
-            if (hasNormalRange)
-              _TrendLegendItem(
-                color: const Color(0xFF55B982),
-                label:
-                    'Normal range (${_formatValue(normalMin)}–'
-                    '${_formatValue(normalMax)} ${trend.unit})',
-                isRange: true,
+        if (showLegend) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.center,
+            runAlignment: WrapAlignment.center,
+            spacing: 10,
+            runSpacing: 6,
+            children: [
+              if (hasNormalRange)
+                _TrendLegendItem(
+                  color: const Color(0xFF55B982),
+                  label:
+                      'Normal range (${_formatValue(normalMin)}–'
+                      '${_formatValue(normalMax)} ${trend.unit})',
+                  isRange: true,
+                ),
+              _TrendLegendItem(color: lineColor, label: 'Normal'),
+              const _TrendLegendItem(
+                color: Color(0xFFFFB900),
+                label: 'Warning',
               ),
-            _TrendLegendItem(color: lineColor, label: 'Normal'),
-            const _TrendLegendItem(color: Color(0xFFFFB900), label: 'Warning'),
-            const _TrendLegendItem(color: Color(0xFFFF6467), label: 'Critical'),
-          ],
-        ),
+              const _TrendLegendItem(
+                color: Color(0xFFFF6467),
+                label: 'Critical',
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -282,6 +303,11 @@ class VitalTrendChart extends StatelessWidget {
   }
 
   double _bottomInterval() {
+    if (showAllDots) {
+      final spanSeconds = trend.toAt.difference(trend.fromAt).inSeconds;
+      if (spanSeconds > 0) return spanSeconds / 4;
+    }
+
     return switch (trend.range) {
       '24h' => const Duration(hours: 6).inSeconds.toDouble(),
       '7d' => const Duration(days: 2).inSeconds.toDouble(),
@@ -292,6 +318,10 @@ class VitalTrendChart extends StatelessWidget {
 
   String _axisLabel(DateTime value) {
     final local = value.toLocal();
+
+    if (showAllDots && trend.toAt.difference(trend.fromAt) < const Duration(days: 1)) {
+      return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+    }
 
     return switch (trend.range) {
       '24h' => '${local.hour.toString().padLeft(2, '0')}:00',

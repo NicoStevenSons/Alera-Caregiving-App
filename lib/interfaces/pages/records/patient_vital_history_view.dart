@@ -9,6 +9,7 @@ import '../../../features/caregiver/data/auth/caregiver_token_store.dart';
 import '../../../features/elderly/data/api/health_event_api_service.dart';
 import '../../../features/elderly/presentation/widgets/clear_pending_queue_button.dart';
 import '../../../features/elderly/presentation/widgets/elderly_widgets.dart';
+import 'patient_vital_history_chart.dart';
 
 class PatientVitalHistoryView extends StatefulWidget {
   const PatientVitalHistoryView({
@@ -229,16 +230,11 @@ class _PatientVitalHistoryViewState extends State<PatientVitalHistoryView> {
                     'New readings will appear here once your watch sends them.',
               )
             else
-              for (final reading in _readings)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: ElderlyReadingRow(
-                    icon: icon,
-                    color: color,
-                    value: '${reading.value.round()} ${_heart ? 'BPM' : '%'}',
-                    caption: elderlyFriendlyDateTime(reading.recordedAt),
-                  ),
-                ),
+              PatientVitalHistoryChart(
+                readings: _readings,
+                metricType: widget.metricType,
+                patientId: _patientId ?? '',
+              ),
             if (_readings.isNotEmpty) ...[
               if (_error != null) _retry(_moreFailed ? _loadMore : _reload),
               if (_loadingMore)
