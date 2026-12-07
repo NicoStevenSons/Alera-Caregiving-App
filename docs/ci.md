@@ -1,0 +1,5 @@
+# Flutter CI
+
+Proposed first pipeline: `Flutter CI / Flutter analysis and tests` and `Flutter CI / Android debug build` on PRs and main. Flutter 3.44.8 is the previously reported local version; confirm actual SDK and dependency compatibility in the first run. Uses tracked lockfile; fails if dependency resolution changes it. Java 17 matches android/app/build.gradle.kts. No production secret, release signing, APK publication, deployment or physical device access. Debug compilation is not a device or sensor test.
+
+The known historical Welcome-screen test timeout should be reproduced in CI before a focused harness fix; do not disable or weaken assertions. The Android build waits for analysis/tests to pass to save compute. Full analysis is intentionally strict; report baseline failures and fix deliberately rather than suppress them. Physical phone/watch QA remains separate. Require checks only after a verified green baseline. Review logs and exact head SHA; do not claim CI executed before actual results exist.
