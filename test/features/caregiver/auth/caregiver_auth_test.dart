@@ -11,6 +11,76 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  for (final role in ['CARE_ADMIN', 'ELDERLY_PATIENT', 'unknown', null]) {
+    test('login rejects non-caregiver role $role without saving', () async {
+      final store = _MemoryTokenStore();
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((_) async =>
+          http.Response(jsonEncode({
+            'access_token': 'synthetic-bearer',
+            'actor': {'role': role},
+          }), 200))),
+      );
+      await expectLater(
+        session.login(householdCode: 'AAAA-BBBB',
+          email: 'care@example.test', password: 'synthetic-password'),
+        throwsA(isA<CaregiverLoginFailure>()),
+      );
+      expect(store.session, isNull);
+      expect(session.hasVerifiedCaregiver, isFalse);
+      expect(session.canRegisterNotifications, isFalse);
+    });
+  }
+
+  for (final status in [401, 403, 404, 503]) {
+    test('restore rejects role/access probe HTTP $status despite patient list 200', () async {
+      final store = _MemoryTokenStore();
+      await store.writeSession(const StoredSession(
+        'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+      ));
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((request) async {
+          if (request.url.path == '/api/v1/patients') {
+            return http.Response(
+              '{"items":[{"patient_id":"11111111-1111-1111-1111-111111111111"}]}', 200,
+            );
+          }
+          expect(request.url.path, '/api/v1/reminder-templates');
+          return http.Response('{}', status);
+        })),
+      );
+      await session.restoreSession();
+      expect(session.status, CaregiverSessionStatus.unauthenticated);
+      expect(session.accessToken, isNull);
+      expect(store.session, isNull);
+      expect(session.canRegisterNotifications, isFalse);
+    });
+  }
+
+  test('restore fails closed for legacy marker and offline role verification', () async {
+    for (final verified in [false, true]) {
+      final store = _MemoryTokenStore();
+      await store.writeSession(StoredSession(
+        'saved-token', SessionType.caregiver, verifiedCaregiver: verified,
+      ));
+      var requests = 0;
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((_) async {
+          requests++;
+          throw http.ClientException('offline');
+        })),
+      );
+      await session.restoreSession();
+      expect(session.accessToken, isNull);
+      expect(store.session, isNull);
+      expect(session.canRegisterNotifications, isFalse);
+      expect(requests, verified ? 1 : 0);
+    }
+  });
+
   test('household validation is public and returns its name', () async {
     final api = CaregiverAuthApi(
       client: MockClient((request) async {
@@ -51,6 +121,18 @@ void main() {
     final _MemoryTokenStore store = _MemoryTokenStore();
     final CaregiverAuthApi authApi = CaregiverAuthApi(
       client: MockClient((http.Request request) async {
+        if (request.method == 'GET') {
+          expect(request.headers['authorization'], 'Bearer test-access-token');
+          if (request.url.path == '/api/v1/patients') {
+            return http.Response(
+              '{"items":[{"patient_id":"11111111-1111-1111-1111-111111111111"}]}', 200,
+            );
+          }
+          expect(request.url.path, '/api/v1/reminder-templates');
+          expect(request.url.queryParameters['patient_id'],
+              '11111111-1111-1111-1111-111111111111');
+          return http.Response('{"items":[]}', 200);
+        }
         expect(request.method, 'POST');
         expect(request.url.path, '/api/v1/auth/caregiver/login');
         expect(request.headers['content-type'], 'application/json');

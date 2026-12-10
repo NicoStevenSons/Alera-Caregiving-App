@@ -43,7 +43,15 @@ CaregiverSessionController controller(
     client:
         client ??
         MockClient(
-          (_) async => http.Response('{"access_token":"caregiver-token"}', 200),
+          (request) async {
+            if (request.url.path == '/api/v1/patients') {
+              return http.Response('{"items":[{"patient_id":"$testPatientId"}]}', 200);
+            }
+            if (request.url.path == '/api/v1/reminder-templates') {
+              return http.Response('{"items":[]}', 200);
+            }
+            return http.Response('{"access_token":"caregiver-token","actor":{"role":"CAREGIVER"}}', 200);
+          },
         ),
   ),
   patientAuthApi: PatientAuthApi(
@@ -282,21 +290,21 @@ void main() {
   }
 
   test(
-    'legacy caregiver token migrates and malformed session fails closed',
+    'legacy caregiver token and malformed session fail closed',
     () async {
       FlutterSecureStorage.setMockInitialValues({
         'caregiver_access_token': 'old-token',
       });
       final store = SecureCaregiverTokenStore();
-      expect((await store.readSession())?.type, SessionType.caregiver);
-      expect((await const FlutterSecureStorage().readAll()).keys, [
-        'alera_session',
-      ]);
+      expect(await store.readSession(), isNull);
+      expect(await const FlutterSecureStorage().readAll(), isEmpty);
       for (final raw in [
         'not-json',
         '{"token":"x"}',
         '{"token":"x","type":"admin"}',
         '{"token":"","type":"caregiver"}',
+        '{"token":"x","type":"caregiver"}',
+        '{"token":"x","type":"caregiver","role":"CARE_ADMIN"}',
       ]) {
         FlutterSecureStorage.setMockInitialValues({'alera_session': raw});
         expect(await store.readSession(), isNull);
@@ -435,7 +443,7 @@ void main() {
           'email': 'care@example.test',
           'password': 'password',
         });
-        return http.Response('{"access_token":"caregiver-token"}', 200);
+        return http.Response('{"access_token":"caregiver-token","actor":{"role":"CAREGIVER"}}', 200);
       }),
     );
     await tester.pumpWidget(
@@ -546,6 +554,7 @@ void main() {
           StoredSession(
             'stored-token',
             type,
+            verifiedCaregiver: type == SessionType.caregiver,
             patientId: type == SessionType.elderlyPatient
                 ? testPatientId
                 : null,

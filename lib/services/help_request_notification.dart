@@ -121,6 +121,8 @@ class HelpRequestNotificationBus {
     };
   }
 
+  void clearPending() => _pending.clear();
+
   void handle(HelpRequestNotification? event) {
     if (event == null || !_seen.add(event.eventId)) return;
 

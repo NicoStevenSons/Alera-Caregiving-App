@@ -281,7 +281,12 @@ class _CaregiverAuthGateState extends State<CaregiverAuthGate> {
                 patientId: _session.patientId!,
                 onSignOut: _signOut,
               )
-            : CaregiverShell(
+            : !_session.hasVerifiedCaregiver
+                ? Theme(
+                    data: AleraTheme.caregiver(Theme.of(context)),
+                    child: HouseholdAuthFlow(sessionController: _session),
+                  )
+                : CaregiverShell(
                 repository: widget.repository,
                 alertDataSource: CaregiverAlertApiDataSource(session: _session),
                 loadNotificationAlert: CaregiverAlertApiDataSource(
