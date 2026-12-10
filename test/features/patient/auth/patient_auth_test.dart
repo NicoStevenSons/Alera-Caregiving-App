@@ -94,6 +94,41 @@ void main() {
       },
     );
   });
+  test('late caregiver restore cannot replace a new patient session', () async {
+    final store = SecureCaregiverTokenStore();
+    await store.writeSession(const StoredSession(
+      'saved-caregiver', SessionType.caregiver, verifiedCaregiver: true,
+    ));
+    final started = Completer<void>();
+    final proof = Completer<http.Response>();
+    final session = controller(
+      store,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/patients') {
+          return http.Response(
+            '{"items":[{"patient_id":"$testPatientId"}]}', 200,
+          );
+        }
+        if (request.url.path == '/api/v1/reminder-templates') {
+          started.complete();
+          return proof.future;
+        }
+        expect(request.url.path, '/api/v1/auth/patient/access');
+        return http.Response(patientLoginResponse, 200);
+      }),
+    );
+    final restore = session.restoreSession();
+    await started.future;
+    expect(session.canRegisterNotifications, isFalse);
+    final patientLogin = session.accessPatient(accessCode: 'code');
+    proof.complete(http.Response('{"items":[]}', 200));
+    await Future.wait([restore, patientLogin]);
+    expect(session.sessionType, SessionType.elderlyPatient);
+    expect(session.accessToken, 'patient-token');
+    expect((await store.readSession())?.type, SessionType.elderlyPatient);
+    expect(monitoringCalls, contains('startMonitoring'));
+  });
+
   test('restored patient session starts native monitoring', () async {
     final store = SecureCaregiverTokenStore();
 

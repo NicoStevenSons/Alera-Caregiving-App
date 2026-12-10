@@ -329,7 +329,7 @@ class FcmNotificationService {
     _startupToken = null;
     _startupCaregiverTaps.clear();
     NotificationTapBus.instance.clearPending();
-    HelpRequestNotificationBus.instance.clearPending();
+    HelpRequestNotificationBus.instance.clearPendingCaregiver();
   }
 
   bool _sameSession(CaregiverSessionController session, String? bearer,

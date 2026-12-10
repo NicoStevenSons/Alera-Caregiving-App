@@ -7,6 +7,7 @@ import 'package:alera/features/caregiver/data/auth/caregiver_token_store.dart';
 import 'package:alera/features/caregiver/presentation/auth/caregiver_auth_gate.dart';
 import 'package:alera/services/fcm_notification_service.dart';
 import 'package:alera/services/alert_notification.dart';
+import 'package:alera/services/help_request_notification.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -124,6 +125,25 @@ void main() {
     final delivered = <AlertNotification>[];
     final unsubscribe = bus.subscribe(delivered.add);
     expect(delivered, isEmpty);
+    unsubscribe();
+  });
+
+  test('clearing caregiver help taps preserves patient status updates', () {
+    final bus = HelpRequestNotificationBus();
+    const id = '11111111-1111-1111-1111-111111111111';
+    const patient = '22222222-2222-2222-2222-222222222222';
+    bus.handle(HelpRequestNotification.parse({
+      'type': 'HELP_REQUEST', 'event': 'CREATED', 'status': 'PENDING',
+      'help_request_id': id, 'patient_id': patient,
+    }));
+    bus.handle(HelpRequestNotification.parse({
+      'type': 'HELP_REQUEST', 'event': 'ACKNOWLEDGED', 'status': 'ACKNOWLEDGED',
+      'help_request_id': id, 'patient_id': patient,
+    }));
+    bus.clearPendingCaregiver();
+    final events = <HelpRequestNotificationEvent>[];
+    final unsubscribe = bus.subscribe((event) => events.add(event.event));
+    expect(events, [HelpRequestNotificationEvent.acknowledged]);
     unsubscribe();
   });
 

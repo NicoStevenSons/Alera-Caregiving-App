@@ -121,7 +121,9 @@ class HelpRequestNotificationBus {
     };
   }
 
-  void clearPending() => _pending.clear();
+  void clearPendingCaregiver() => _pending.removeWhere(
+    (event) => event.event == HelpRequestNotificationEvent.created,
+  );
 
   void handle(HelpRequestNotification? event) {
     if (event == null || !_seen.add(event.eventId)) return;
