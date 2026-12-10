@@ -3,10 +3,16 @@ import 'package:flutter/foundation.dart';
 import '../../../patient/data/auth/patient_auth_api.dart';
 import 'caregiver_auth_api.dart';
 import 'caregiver_token_store.dart';
+import '../patients/caregiver_patient_selection_store.dart';
 import '../../../../services/fcm_notification_service.dart';
 import '../../../../Services/monitoring_service.dart';
 
-enum CaregiverSessionStatus { restoring, unauthenticated, authenticated }
+enum CaregiverSessionStatus {
+  restoring,
+  verificationUnavailable,
+  unauthenticated,
+  authenticated,
+}
 
 abstract interface class CaregiverSession {
   String? get accessToken;
@@ -28,6 +34,7 @@ class CaregiverSessionController extends ChangeNotifier
   CaregiverSessionStatus _status = CaregiverSessionStatus.restoring;
   StoredSession? _session;
   int _revision = 0;
+  bool _signingOut = false;
   Future<void> _storageWork = Future.value();
 
   factory CaregiverSessionController({
@@ -48,6 +55,14 @@ class CaregiverSessionController extends ChangeNotifier
 
   CaregiverSessionStatus get status => _status;
   SessionType? get sessionType => _session?.type;
+  bool get hasVerifiedCaregiver =>
+      _status == CaregiverSessionStatus.authenticated &&
+      _session?.type == SessionType.caregiver &&
+      _session?.verifiedCaregiver == true;
+  bool get canRegisterNotifications =>
+      !_signingOut &&
+      _status == CaregiverSessionStatus.authenticated &&
+      (hasVerifiedCaregiver || sessionType == SessionType.elderlyPatient);
   @override
   String? get accessToken => _session?.token;
   @override
@@ -70,6 +85,10 @@ class CaregiverSessionController extends ChangeNotifier
 
   Future<void> restoreSession() async {
     final revision = ++_revision;
+    if (_status == CaregiverSessionStatus.verificationUnavailable) {
+      _status = CaregiverSessionStatus.restoring;
+      notifyListeners();
+    }
     await _serialize(() async {
       StoredSession? stored;
       try {
@@ -82,7 +101,29 @@ class CaregiverSessionController extends ChangeNotifier
         }
       }
       if (revision != _revision) return;
+      if (stored?.type == SessionType.caregiver) {
+        final verification = stored!.verifiedCaregiver
+            ? await _authApi.verifyCaregiverSession(stored.token)
+            : CaregiverVerification.denied;
+        if (revision != _revision) return;
+        if (verification == CaregiverVerification.unavailable) {
+          // Keep the saved token, but expose neither bearer nor protected UI.
+          _session = null;
+          _status = CaregiverSessionStatus.verificationUnavailable;
+          await _syncMonitoringForSession(null);
+          if (revision != _revision) return;
+          notifyListeners();
+          return;
+        }
+        if (verification == CaregiverVerification.denied) {
+          await _discardStoredCaregiver(stored);
+          stored = null;
+        }
+      }
+      if (revision != _revision) return;
+      if (stored == null) FcmNotificationService.instance.clearPendingCaregiverNotifications();
       _session = stored;
+      _signingOut = false;
       _status = stored == null
           ? CaregiverSessionStatus.unauthenticated
           : CaregiverSessionStatus.authenticated;
@@ -93,6 +134,22 @@ class CaregiverSessionController extends ChangeNotifier
         FcmNotificationService.instance.register(this);
       }
     });
+  }
+
+  Future<void> _discardStoredCaregiver(StoredSession stored) async {
+    final scope = caregiverSelectionScope(stored.token);
+    try {
+      if (scope != null) {
+        await SecureCaregiverPatientSelectionStore().clear(scope);
+      }
+    } catch (_) {
+      // The session still fails closed if preference cleanup fails.
+    }
+    try {
+      await _tokenStore.clearSession();
+    } catch (_) {
+      // Do not authenticate on storage failure.
+    }
   }
 
   Future<void> login({
@@ -110,6 +167,7 @@ class CaregiverSessionController extends ChangeNotifier
       StoredSession(
         token,
         SessionType.caregiver,
+        verifiedCaregiver: true,
         householdCode: householdCode.trim(),
       ),
       revision,
@@ -147,6 +205,7 @@ class CaregiverSessionController extends ChangeNotifier
         await _syncMonitoringForSession(session);
         if (revision != _revision) return;
         _session = session;
+        _signingOut = false;
         _status = CaregiverSessionStatus.authenticated;
         notifyListeners();
         FcmNotificationService.instance.register(this);
@@ -154,18 +213,27 @@ class CaregiverSessionController extends ChangeNotifier
 
   Future<void> _clearLocalSession() async {
     ++_revision;
+    final stored = _session;
+    _signingOut = true;
     final unregister = FcmNotificationService.instance.unregister(this);
+    FcmNotificationService.instance.clearPendingCaregiverNotifications();
 
     //removes the authenticated routes immediately including while secure I/O runs.
     _session = null;
     _status = CaregiverSessionStatus.unauthenticated;
+    final cleanup = _serialize(() async {
+      if (stored?.type == SessionType.caregiver) {
+        await _discardStoredCaregiver(stored!);
+      } else {
+        await _tokenStore.clearSession();
+      }
+    });
     await _syncMonitoringForSession(null);
     notifyListeners();
-
     try {
-      await unregister;
+      await unregister.timeout(const Duration(seconds: 4));
     } catch (_) {}
-    await _serialize(_tokenStore.clearSession);
+    await cleanup;
   }
 
   ///signs out while the current session stays visible so a blocking
@@ -177,6 +245,8 @@ class CaregiverSessionController extends ChangeNotifier
   Future<void> logout() async {
     final session = _session;
     ++_revision;
+    _signingOut = true;
+    FcmNotificationService.instance.clearPendingCaregiverNotifications();
 
     await _syncMonitoringForSession(null);
 

@@ -9,12 +9,14 @@ class StoredSession {
   final SessionType type;
   final String? householdCode;
   final String? patientId;
+  final bool verifiedCaregiver;
 
   const StoredSession(
     this.token,
     this.type, {
     this.householdCode,
     this.patientId,
+    this.verifiedCaregiver = false,
   });
 }
 
@@ -36,14 +38,9 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
   Future<StoredSession?> readSession() async {
     final raw = await _storage.read(key: _sessionKey);
     if (raw == null) {
-      final legacy = await _storage.read(key: _legacyTokenKey);
-      if (legacy == null || legacy.trim().isEmpty) {
-        await clearSession();
-        return null;
-      }
-      final session = StoredSession(legacy, SessionType.caregiver);
-      await writeSession(session);
-      return session;
+      // Untyped legacy tokens cannot establish a caregiver role.
+      await clearSession();
+      return null;
     }
     try {
       final value = jsonDecode(raw);
@@ -58,6 +55,9 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
         throw const FormatException();
       }
 
+      if (type == SessionType.caregiver && value['role'] != 'CAREGIVER') {
+        throw const FormatException();
+      }
       final householdCode = value['household_code'];
       final patientId = value['patient_id'];
 
@@ -73,6 +73,7 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
       return StoredSession(
         token,
         type,
+        verifiedCaregiver: type == SessionType.caregiver,
         householdCode: householdCode is String && householdCode.isNotEmpty
             ? householdCode
             : null,
@@ -88,6 +89,9 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
 
   @override
   Future<void> writeSession(StoredSession session) async {
+    if (session.type == SessionType.caregiver && !session.verifiedCaregiver) {
+      throw const FormatException('Caregiver role has not been verified.');
+    }
     //validation
     if (session.type == SessionType.elderlyPatient) {
       final id = session.patientId;
@@ -108,6 +112,7 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
         'type': session.type == SessionType.caregiver
             ? 'caregiver'
             : 'elderly_patient',
+        if (session.type == SessionType.caregiver) 'role': 'CAREGIVER',
         if (session.householdCode != null)
           'household_code': session.householdCode,
         if (session.patientId != null) 'patient_id': session.patientId,

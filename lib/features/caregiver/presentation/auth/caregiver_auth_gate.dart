@@ -271,6 +271,38 @@ class _CaregiverAuthGateState extends State<CaregiverAuthGate> {
     final patientApi = CaregiverPatientApiDataSource(session: _session);
     final Widget page = switch (_session.status) {
       CaregiverSessionStatus.restoring => const AleraStartupScreen(),
+      CaregiverSessionStatus.verificationUnavailable => Theme(
+        data: AleraTheme.caregiver(Theme.of(context)),
+        child: Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'Unable to verify your caregiver session. Check your connection and retry.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    AleraButton(
+                      label: 'Retry',
+                      onPressed: _session.restoreSession,
+                    ),
+                    const SizedBox(height: 8),
+                    AleraButton(
+                      label: 'Sign in again',
+                      variant: AleraButtonVariant.secondary,
+                      onPressed: _session.clearInvalidSession,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
       CaregiverSessionStatus.unauthenticated => Theme(
         data: AleraTheme.caregiver(Theme.of(context)),
         child: HouseholdAuthFlow(sessionController: _session),
@@ -281,7 +313,12 @@ class _CaregiverAuthGateState extends State<CaregiverAuthGate> {
                 patientId: _session.patientId!,
                 onSignOut: _signOut,
               )
-            : CaregiverShell(
+            : !_session.hasVerifiedCaregiver
+                ? Theme(
+                    data: AleraTheme.caregiver(Theme.of(context)),
+                    child: HouseholdAuthFlow(sessionController: _session),
+                  )
+                : CaregiverShell(
                 repository: widget.repository,
                 alertDataSource: CaregiverAlertApiDataSource(session: _session),
                 loadNotificationAlert: CaregiverAlertApiDataSource(

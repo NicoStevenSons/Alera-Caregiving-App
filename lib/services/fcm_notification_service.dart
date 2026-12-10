@@ -18,6 +18,7 @@ import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 import '../features/caregiver/data/auth/caregiver_session_controller.dart';
 import '../features/caregiver/data/auth/caregiver_token_store.dart';
+import '../features/caregiver/data/auth/caregiver_auth_api.dart';
 
 const String _completeReminderAction = 'complete_reminder';
 const String _snoozeReminderAction = 'snooze_reminder';
@@ -180,11 +181,99 @@ Future<void> _showReminderNotification(
   );
 }
 
+bool isCaregiverNotification(Map<String, dynamic> data) =>
+    data['type'] == 'ALERT' ||
+    (data['type'] == 'HELP_REQUEST' && data['event'] == 'CREATED') ||
+    data['type'] == 'REMINDER';
+
+/// Positive role-and-assignment proof, including in a background isolate.
+/// No payload or token is logged. Patient notifications use their own flow.
+Future<CaregiverVerification> verifyCaregiverNotification(
+  StoredSession? session,
+  Map<String, dynamic> data, {
+  CaregiverAuthApi? authApi,
+}) async {
+  final patientId = data['patient_id'];
+  if (session?.type != SessionType.caregiver ||
+      session?.verifiedCaregiver != true ||
+      patientId is! String) {
+    return CaregiverVerification.denied;
+  }
+  if (authApi != null) {
+    return authApi.verifyCaregiverSession(session!.token, patientId: patientId);
+  }
+  final client = http.Client();
+  try {
+    return await CaregiverAuthApi(
+      client: client, timeout: const Duration(seconds: 4),
+    ).verifyCaregiverSession(
+      session!.token, patientId: patientId,
+    );
+  } finally {
+    client.close();
+  }
+}
+
+/// Temporarily unverifiable ALERT data messages may produce the generic
+/// fallback even without severity. Definitive denial never produces a notice.
+bool shouldShowUnavailableAlert(
+  CaregiverVerification verification,
+  Map<String, dynamic> data,
+) =>
+    verification == CaregiverVerification.unavailable &&
+    data['type'] == 'ALERT';
+
+AlertSoundCategory unavailableAlertSoundCategory(Map<String, dynamic> data) =>
+    AlertSoundCategory.fromPayload(data) ?? AlertSoundCategory.warningAlert;
+
+const unavailableAlertTitle = 'Alera update';
+const unavailableAlertBody =
+    'Open Alera to check for updates when your connection is available.';
+
+Future<void> _showUnavailableAlert(
+  FlutterLocalNotificationsPlugin local,
+  AlertSoundCategory category,
+) => local.show(
+  // A single generic notice, not a patient/alert-derived ID.
+  id: 193714,
+  title: unavailableAlertTitle,
+  body: unavailableAlertBody,
+  notificationDetails: NotificationDetails(
+    android: alertAndroidDetails(
+      category,
+      icon: _smallNotificationIcon,
+      visibility: NotificationVisibility.private,
+      notificationCategory: AndroidNotificationCategory.message,
+    ),
+  ),
+  // No clinical content, identifiers, deep link or action payload.
+);
+
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
   final type = message.data['type'];
   if (type != 'REMINDER_DUE' && type != 'ALERT') return;
+  var unavailableAlert = false;
+  if (type == 'ALERT') {
+    try {
+      final store = SecureCaregiverTokenStore();
+      final session = await store.readSession();
+      final verification = await verifyCaregiverNotification(session, message.data);
+      unavailableAlert = shouldShowUnavailableAlert(verification, message.data);
+      if (verification != CaregiverVerification.authorized && !unavailableAlert) {
+        return;
+      }
+      // A logout or account change may have occurred during the request.
+      final current = await store.readSession();
+      if (current?.token != session?.token ||
+          current?.verifiedCaregiver != true) {
+        return;
+      }
+    } catch (_) {
+      return;
+    }
+  }
 
   final local = FlutterLocalNotificationsPlugin();
   await local.initialize(
@@ -201,6 +290,12 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     return;
   }
 
+  if (unavailableAlert) {
+    await _showUnavailableAlert(
+      local, unavailableAlertSoundCategory(message.data),
+    );
+    return;
+  }
   final data = {...message.data, '_notification_event_id': message.messageId};
   await _showAlertNotification(
     local,
@@ -276,6 +371,91 @@ class FcmNotificationService {
   // register's best-effort guard must also cover an unavailable Firebase app.
   FirebaseMessaging get _messaging => FirebaseMessaging.instance;
   String? _token;
+  int _registrationRevision = 0;
+  String? _startupToken;
+  final _startupCaregiverTaps = <void Function()>[];
+
+  void clearPendingCaregiverNotifications() {
+    _startupToken = null;
+    _startupCaregiverTaps.clear();
+    NotificationTapBus.instance.clearPending();
+    HelpRequestNotificationBus.instance.clearPendingCaregiver();
+  }
+
+  bool _sameSession(CaregiverSessionController session, String? bearer,
+      SessionType? type, int revision) =>
+      revision == _registrationRevision &&
+      session.canRegisterNotifications &&
+      session.accessToken == bearer &&
+      session.sessionType == type;
+
+  Future<void> _caregiverTap(
+    Map<String, dynamic> data,
+    void Function() deliver, {
+    bool startup = false,
+    void Function()? onUnavailable,
+  }) async {
+    final controller = CaregiverSessionController.instance;
+    if (startup && controller.status == CaregiverSessionStatus.restoring) {
+      try {
+        final stored = await SecureCaregiverTokenStore().readSession();
+        if (stored?.verifiedCaregiver != true ||
+            stored?.type != SessionType.caregiver) {
+          return;
+        }
+        if (_startupToken != null && _startupToken != stored!.token) {
+          clearPendingCaregiverNotifications();
+        }
+        _startupToken = stored!.token;
+        if (_startupCaregiverTaps.length < 2) {
+          _startupCaregiverTaps.add(() {
+            unawaited(_caregiverTap(data, deliver));
+          });
+        }
+      } catch (_) {}
+      return;
+    }
+    if (!controller.hasVerifiedCaregiver ||
+        !controller.canRegisterNotifications) {
+      // An ALERT data message can arrive while restoration is blocked.
+      // Never expose its details. A typed saved caregiver may receive only
+      // the same generic notice, subject to the current storage snapshot.
+      if (onUnavailable != null &&
+          controller.status == CaregiverSessionStatus.verificationUnavailable &&
+          shouldShowUnavailableAlert(CaregiverVerification.unavailable, data)) {
+        try {
+          final store = SecureCaregiverTokenStore();
+          final saved = await store.readSession();
+          final result = await verifyCaregiverNotification(saved, data);
+          final current = await store.readSession();
+          if (controller.status == CaregiverSessionStatus.verificationUnavailable &&
+              saved?.verifiedCaregiver == true &&
+              current?.type == SessionType.caregiver &&
+              current?.token == saved?.token &&
+              result != CaregiverVerification.denied) {
+            onUnavailable();
+          }
+        } catch (_) {}
+      }
+      return;
+    }
+    final bearer = controller.accessToken;
+    if (bearer == null) return;
+    final revision = _registrationRevision;
+    final stored = StoredSession(
+      bearer, SessionType.caregiver, verifiedCaregiver: true,
+    );
+    final verification = await verifyCaregiverNotification(stored, data);
+    if (!_sameSession(controller, bearer, SessionType.caregiver, revision)) {
+      return;
+    }
+    if (verification == CaregiverVerification.authorized) {
+      deliver();
+    } else if (shouldShowUnavailableAlert(verification, data)) {
+      onUnavailable?.call();
+    }
+  }
+
   bool _debugTokenPrinted = false;
   StreamSubscription<String>? _tokenRefreshSubscription;
   String? get debugToken => kDebugMode ? _token : null;
@@ -286,7 +466,7 @@ class FcmNotificationService {
       settings: const InitializationSettings(
         android: AndroidInitializationSettings(_smallNotificationIcon),
       ),
-      onDidReceiveNotificationResponse: _handleLocalResponse,
+      onDidReceiveNotificationResponse: (response) { unawaited(_handleLocalResponse(response)); },
       onDidReceiveBackgroundNotificationResponse:
           notificationActionBackgroundHandler,
     );
@@ -306,29 +486,62 @@ class FcmNotificationService {
       ),
     );
     FirebaseMessaging.onMessage.listen(_foreground);
-    FirebaseMessaging.onMessageOpenedApp.listen(_handle);
+    FirebaseMessaging.onMessageOpenedApp.listen((message) { unawaited(_handle(message)); });
     final initialMessage = await _messaging.getInitialMessage();
-    if (initialMessage != null) _handle(initialMessage);
+    if (initialMessage != null) await _handle(initialMessage, startup: true);
     final localLaunch = await _local.getNotificationAppLaunchDetails();
     if (localLaunch?.didNotificationLaunchApp ?? false) {
       final response = localLaunch?.notificationResponse;
-      if (response != null) _handleLocalResponse(response);
+      if (response != null) await _handleLocalResponse(response, startup: true);
     }
   }
 
   Future<void> register(CaregiverSessionController session) async {
-    if (session.sessionType == null) return;
+    if (!session.canRegisterNotifications) return;
+    final revision = ++_registrationRevision;
+    final bearer = session.accessToken;
+    final type = session.sessionType;
+    if (_startupToken == bearer && session.hasVerifiedCaregiver) {
+      final taps = List<void Function()>.of(_startupCaregiverTaps);
+      _startupCaregiverTaps.clear();
+      _startupToken = null;
+      for (final tap in taps) {
+        tap();
+      }
+    } else {
+      clearPendingCaregiverNotifications();
+    }
     await _tokenRefreshSubscription?.cancel();
     _tokenRefreshSubscription = null;
     try {
+      if (!_sameSession(session, bearer, type, revision)) return;
       await _messaging.requestPermission();
+      if (!_sameSession(session, bearer, type, revision)) return;
       final token = await _messaging.getToken();
-      if (token == null || token.isEmpty) return;
+      if (token == null || token.isEmpty ||
+          !_sameSession(session, bearer, type, revision)) {
+        return;
+      }
       _token = token;
-      await _send(token, session.accessToken, session.sessionType);
+      await _send(token, bearer, type);
+      if (!_sameSession(session, bearer, type, revision)) return;
       _tokenRefreshSubscription = _messaging.onTokenRefresh.listen((t) async {
+        if (!_sameSession(session, bearer, type, revision)) return;
+        if (type == SessionType.caregiver) {
+          final client = http.Client();
+          try {
+            if (await CaregiverAuthApi(client: client)
+                .verifyCaregiverSession(bearer!) !=
+                CaregiverVerification.authorized) {
+              return;
+            }
+          } finally {
+            client.close();
+          }
+        }
+        if (!_sameSession(session, bearer, type, revision)) return;
         _token = t;
-        await _send(t, session.accessToken, session.sessionType);
+        await _send(t, bearer, type);
       });
     } catch (error) {
       if (kDebugMode) debugPrint('FCM registration failed: $error');
@@ -336,6 +549,7 @@ class FcmNotificationService {
   }
 
   Future<void> unregister(CaregiverSessionController session) async {
+    ++_registrationRevision;
     final token = _token;
     final bearer = session.accessToken;
     final sessionType = session.sessionType;
@@ -395,6 +609,20 @@ class FcmNotificationService {
   }
 
   Future<void> _foreground(RemoteMessage m) async {
+    if (isCaregiverNotification(m.data)) {
+      await _caregiverTap(
+        m.data,
+        () => unawaited(_showForeground(m)),
+        onUnavailable: () => unawaited(
+          _showUnavailableAlert(_local, unavailableAlertSoundCategory(m.data)),
+        ),
+      );
+      return;
+    }
+    await _showForeground(m);
+  }
+
+  Future<void> _showForeground(RemoteMessage m) async {
     if (m.data['type'] == 'HELP_REQUEST') {
       HelpRequestNotificationBus.instance.handle(
         HelpRequestNotification.parse(m.data, messageId: m.messageId),
@@ -469,7 +697,17 @@ class FcmNotificationService {
     );
   }
 
-  void _handle(RemoteMessage message) {
+  Future<void> _handle(RemoteMessage message, {bool startup = false}) async {
+    if (isCaregiverNotification(message.data)) {
+      await _caregiverTap(
+        message.data, () => _dispatchTap(message), startup: startup,
+      );
+      return;
+    }
+    _dispatchTap(message);
+  }
+
+  void _dispatchTap(RemoteMessage message) {
     HelpRequestNotificationBus.instance.handle(
       HelpRequestNotification.parse(message.data, messageId: message.messageId),
     );
@@ -487,7 +725,26 @@ class FcmNotificationService {
     );
   }
 
-  void _handleLocalResponse(NotificationResponse response) {
+  Future<void> _handleLocalResponse(
+    NotificationResponse response, {bool startup = false}
+  ) async {
+    Map<String, dynamic>? data;
+    try {
+      final decoded = jsonDecode(response.payload ?? '');
+      if (decoded is Map<String, dynamic>) data = decoded;
+    } on FormatException {
+      return;
+    }
+    if (data != null && isCaregiverNotification(data)) {
+      await _caregiverTap(
+        data, () => _dispatchLocalResponse(response), startup: startup,
+      );
+      return;
+    }
+    _dispatchLocalResponse(response);
+  }
+
+  void _dispatchLocalResponse(NotificationResponse response) {
     final parsed = ReminderDueNotification.fromLocalPayload(response.payload);
     final action = switch (response.actionId) {
       _completeReminderAction => ReminderNotificationAction.complete,

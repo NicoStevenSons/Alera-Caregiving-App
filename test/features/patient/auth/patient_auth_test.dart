@@ -43,7 +43,15 @@ CaregiverSessionController controller(
     client:
         client ??
         MockClient(
-          (_) async => http.Response('{"access_token":"caregiver-token"}', 200),
+          (request) async {
+            if (request.url.path == '/api/v1/patients') {
+              return http.Response('{"items":[{"patient_id":"$testPatientId"}]}', 200);
+            }
+            if (request.url.path == '/api/v1/reminder-templates') {
+              return http.Response('{"items":[]}', 200);
+            }
+            return http.Response('{"access_token":"caregiver-token","actor":{"role":"CAREGIVER"}}', 200);
+          },
         ),
   ),
   patientAuthApi: PatientAuthApi(
@@ -86,6 +94,81 @@ void main() {
       },
     );
   });
+  testWidgets('temporary caregiver restore failure keeps shell closed until retry',
+      (tester) async {
+    final store = SecureCaregiverTokenStore();
+    await store.writeSession(const StoredSession(
+      'saved-caregiver', SessionType.caregiver, verifiedCaregiver: true,
+    ));
+    var available = false;
+    final session = controller(
+      store,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/patients') {
+          return http.Response(
+            '{"items":[{"patient_id":"$testPatientId"}]}', 200,
+          );
+        }
+        if (request.url.path == '/api/v1/reminder-templates') {
+          return http.Response('{"items":[]}', available ? 200 : 503);
+        }
+        fail('Unexpected auth request: ${request.url.path}');
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(home: CaregiverAuthGate(
+      repository: const MockCaregiverRepository(),
+      sessionController: session,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.byType(CaregiverShell), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(session.accessToken, isNull);
+    expect(session.canRegisterNotifications, isFalse);
+    expect((await store.readSession())?.token, 'saved-caregiver');
+    available = true;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CaregiverShell), findsOneWidget);
+    expect(session.accessToken, 'saved-caregiver');
+    expect(monitoringCalls, isNot(contains('startMonitoring')));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('late caregiver restore cannot replace a new patient session', () async {
+    final store = SecureCaregiverTokenStore();
+    await store.writeSession(const StoredSession(
+      'saved-caregiver', SessionType.caregiver, verifiedCaregiver: true,
+    ));
+    final started = Completer<void>();
+    final proof = Completer<http.Response>();
+    final session = controller(
+      store,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/patients') {
+          return http.Response(
+            '{"items":[{"patient_id":"$testPatientId"}]}', 200,
+          );
+        }
+        if (request.url.path == '/api/v1/reminder-templates') {
+          started.complete();
+          return proof.future;
+        }
+        expect(request.url.path, '/api/v1/auth/patient/access');
+        return http.Response(patientLoginResponse, 200);
+      }),
+    );
+    final restore = session.restoreSession();
+    await started.future;
+    expect(session.canRegisterNotifications, isFalse);
+    final patientLogin = session.accessPatient(accessCode: 'code');
+    proof.complete(http.Response('{"items":[]}', 200));
+    await Future.wait([restore, patientLogin]);
+    expect(session.sessionType, SessionType.elderlyPatient);
+    expect(session.accessToken, 'patient-token');
+    expect((await store.readSession())?.type, SessionType.elderlyPatient);
+    expect(monitoringCalls, contains('startMonitoring'));
+  });
+
   test('restored patient session starts native monitoring', () async {
     final store = SecureCaregiverTokenStore();
 
@@ -282,21 +365,21 @@ void main() {
   }
 
   test(
-    'legacy caregiver token migrates and malformed session fails closed',
+    'legacy caregiver token and malformed session fail closed',
     () async {
       FlutterSecureStorage.setMockInitialValues({
         'caregiver_access_token': 'old-token',
       });
       final store = SecureCaregiverTokenStore();
-      expect((await store.readSession())?.type, SessionType.caregiver);
-      expect((await const FlutterSecureStorage().readAll()).keys, [
-        'alera_session',
-      ]);
+      expect(await store.readSession(), isNull);
+      expect(await const FlutterSecureStorage().readAll(), isEmpty);
       for (final raw in [
         'not-json',
         '{"token":"x"}',
         '{"token":"x","type":"admin"}',
         '{"token":"","type":"caregiver"}',
+        '{"token":"x","type":"caregiver"}',
+        '{"token":"x","type":"caregiver","role":"CARE_ADMIN"}',
       ]) {
         FlutterSecureStorage.setMockInitialValues({'alera_session': raw});
         expect(await store.readSession(), isNull);
@@ -435,7 +518,7 @@ void main() {
           'email': 'care@example.test',
           'password': 'password',
         });
-        return http.Response('{"access_token":"caregiver-token"}', 200);
+        return http.Response('{"access_token":"caregiver-token","actor":{"role":"CAREGIVER"}}', 200);
       }),
     );
     await tester.pumpWidget(
@@ -546,6 +629,7 @@ void main() {
           StoredSession(
             'stored-token',
             type,
+            verifiedCaregiver: type == SessionType.caregiver,
             patientId: type == SessionType.elderlyPatient
                 ? testPatientId
                 : null,
