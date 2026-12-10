@@ -153,43 +153,25 @@ class CaregiverAuthApi {
           );
         }
         return accessToken;
-      } on FormatException catch (error, stackTrace) {
-        _debugLoginFailure(
-          'Invalid HTTP 200 login response. Keys: '
-          '${_responseKeys(response.body)}',
-          error,
-          stackTrace,
-        );
+      } on FormatException catch (_, stackTrace) {
+        _debugLoginFailure('Invalid login response.', stackTrace);
         throw CaregiverLoginFailure('Unable to sign in. Please try again.');
       }
-    } on TimeoutException catch (error, stackTrace) {
-      _debugLoginFailure('Login request timed out.', error, stackTrace);
+    } on TimeoutException catch (_, stackTrace) {
+      _debugLoginFailure('Login request timed out.', stackTrace);
       throw CaregiverLoginFailure('Unable to connect. Please try again.');
     } on CaregiverLoginFailure {
       rethrow;
-    } on http.ClientException catch (error, stackTrace) {
-      _debugLoginFailure('Login network request failed.', error, stackTrace);
+    } on http.ClientException catch (_, stackTrace) {
+      _debugLoginFailure('Login network request failed.', stackTrace);
       throw CaregiverLoginFailure('Unable to connect. Please try again.');
     }
   }
 }
 
-List<String> _responseKeys(String responseBody) {
-  try {
-    final Object? decoded = jsonDecode(responseBody);
-    if (decoded is Map<String, dynamic>) {
-      return decoded.keys.toList(growable: false);
-    }
-  } catch (_) {
-    // The parsing exception is logged by the caller without response values.
-  }
-  return const [];
-}
-
-void _debugLoginFailure(String context, Object error, StackTrace stackTrace) {
+void _debugLoginFailure(String context, StackTrace stackTrace) {
   if (!kDebugMode) return;
   debugPrint('Caregiver login: $context');
-  debugPrint('$error');
   debugPrintStack(stackTrace: stackTrace);
 }
 

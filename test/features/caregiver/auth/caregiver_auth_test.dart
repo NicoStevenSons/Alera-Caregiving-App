@@ -5,6 +5,8 @@ import 'package:alera/features/caregiver/data/auth/caregiver_auth_api.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_session_controller.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_token_store.dart';
 import 'package:alera/features/caregiver/presentation/auth/caregiver_auth_gate.dart';
+import 'package:alera/services/fcm_notification_service.dart';
+import 'package:alera/services/alert_notification.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -79,6 +81,50 @@ void main() {
       expect(session.canRegisterNotifications, isFalse);
       expect(requests, verified ? 1 : 0);
     }
+  });
+
+  test('notification role proof rejects legacy, patient and forbidden sessions', () async {
+    const patientId = '11111111-1111-1111-1111-111111111111';
+    final data = {'type': 'ALERT', 'patient_id': patientId};
+    var requests = 0;
+    var status = 403;
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      requests++;
+      expect(request.url.path, '/api/v1/reminder-templates');
+      expect(request.url.queryParameters['patient_id'], patientId);
+      expect(request.headers['authorization'], 'Bearer saved-token');
+      return http.Response('{"items":[]}', status);
+    }));
+    expect(isCaregiverNotification(data), isTrue);
+    expect(isCaregiverNotification({'type': 'REMINDER_DUE'}), isFalse);
+    for (final stored in [
+      null,
+      const StoredSession('saved-token', SessionType.caregiver),
+      const StoredSession('saved-token', SessionType.elderlyPatient),
+    ]) {
+      expect(await verifyCaregiverNotification(stored, data, authApi: api), isFalse);
+    }
+    expect(requests, 0);
+    const verified = StoredSession(
+      'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+    );
+    expect(await verifyCaregiverNotification(verified, data, authApi: api), isFalse);
+    status = 200;
+    expect(await verifyCaregiverNotification(verified, data, authApi: api), isTrue);
+    expect(requests, 2);
+  });
+
+  test('invalidated pending alert cannot navigate after another sign-in', () {
+    final bus = NotificationTapBus();
+    bus.handle(AlertNotification.parse({
+      'type': 'ALERT',
+      'alert_id': '11111111-1111-1111-1111-111111111111',
+    }));
+    bus.clearPending();
+    final delivered = <AlertNotification>[];
+    final unsubscribe = bus.subscribe(delivered.add);
+    expect(delivered, isEmpty);
+    unsubscribe();
   });
 
   test('household validation is public and returns its name', () async {

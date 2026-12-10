@@ -199,10 +199,17 @@ Future<bool> verifyCaregiverNotification(
       patientId is! String) {
     return false;
   }
-  return (authApi ?? CaregiverAuthApi()).verifyCaregiverSession(
-    session!.token,
-    patientId: patientId,
-  );
+  if (authApi != null) {
+    return authApi.verifyCaregiverSession(session!.token, patientId: patientId);
+  }
+  final client = http.Client();
+  try {
+    return await CaregiverAuthApi(client: client).verifyCaregiverSession(
+      session!.token, patientId: patientId,
+    );
+  } finally {
+    client.close();
+  }
 }
 
 @pragma('vm:entry-point')
@@ -427,7 +434,9 @@ class FcmNotificationService {
     await _tokenRefreshSubscription?.cancel();
     _tokenRefreshSubscription = null;
     try {
+      if (!_sameSession(session, bearer, type, revision)) return;
       await _messaging.requestPermission();
+      if (!_sameSession(session, bearer, type, revision)) return;
       final token = await _messaging.getToken();
       if (token == null || token.isEmpty ||
           !_sameSession(session, bearer, type, revision)) return;
@@ -436,8 +445,15 @@ class FcmNotificationService {
       if (!_sameSession(session, bearer, type, revision)) return;
       _tokenRefreshSubscription = _messaging.onTokenRefresh.listen((t) async {
         if (!_sameSession(session, bearer, type, revision)) return;
-        if (type == SessionType.caregiver &&
-            !await CaregiverAuthApi().verifyCaregiverSession(bearer!)) return;
+        if (type == SessionType.caregiver) {
+          final client = http.Client();
+          try {
+            if (!await CaregiverAuthApi(client: client)
+                .verifyCaregiverSession(bearer!)) return;
+          } finally {
+            client.close();
+          }
+        }
         if (!_sameSession(session, bearer, type, revision)) return;
         _token = t;
         await _send(t, bearer, type);

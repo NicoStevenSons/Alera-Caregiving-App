@@ -202,19 +202,19 @@ class CaregiverSessionController extends ChangeNotifier
     //removes the authenticated routes immediately including while secure I/O runs.
     _session = null;
     _status = CaregiverSessionStatus.unauthenticated;
-    await _syncMonitoringForSession(null);
-    notifyListeners();
-
-    try {
-      await unregister;
-    } catch (_) {}
-    await _serialize(() async {
+    final cleanup = _serialize(() async {
       if (stored?.type == SessionType.caregiver) {
         await _discardStoredCaregiver(stored!);
       } else {
         await _tokenStore.clearSession();
       }
     });
+    await _syncMonitoringForSession(null);
+    notifyListeners();
+    try {
+      await unregister.timeout(const Duration(seconds: 4));
+    } catch (_) {}
+    await cleanup;
   }
 
   ///signs out while the current session stays visible so a blocking
