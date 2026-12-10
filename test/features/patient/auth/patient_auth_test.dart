@@ -94,6 +94,46 @@ void main() {
       },
     );
   });
+  testWidgets('temporary caregiver restore failure keeps shell closed until retry',
+      (tester) async {
+    final store = SecureCaregiverTokenStore();
+    await store.writeSession(const StoredSession(
+      'saved-caregiver', SessionType.caregiver, verifiedCaregiver: true,
+    ));
+    var available = false;
+    final session = controller(
+      store,
+      client: MockClient((request) async {
+        if (request.url.path == '/api/v1/patients') {
+          return http.Response(
+            '{"items":[{"patient_id":"$testPatientId"}]}', 200,
+          );
+        }
+        if (request.url.path == '/api/v1/reminder-templates') {
+          return http.Response('{"items":[]}', available ? 200 : 503);
+        }
+        fail('Unexpected auth request: ${request.url.path}');
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(home: CaregiverAuthGate(
+      repository: const MockCaregiverRepository(),
+      sessionController: session,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.byType(CaregiverShell), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(session.accessToken, isNull);
+    expect(session.canRegisterNotifications, isFalse);
+    expect((await store.readSession())?.token, 'saved-caregiver');
+    available = true;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CaregiverShell), findsOneWidget);
+    expect(session.accessToken, 'saved-caregiver');
+    expect(monitoringCalls, isNot(contains('startMonitoring')));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('late caregiver restore cannot replace a new patient session', () async {
     final store = SecureCaregiverTokenStore();
     await store.writeSession(const StoredSession(

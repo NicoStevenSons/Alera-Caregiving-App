@@ -205,10 +205,13 @@ void main() {
     );
     expect(await verifyCaregiverNotification(verified, data, authApi: api),
         CaregiverVerification.denied);
+    status = 503;
+    expect(await verifyCaregiverNotification(verified, data, authApi: api),
+        CaregiverVerification.unavailable);
     status = 200;
     expect(await verifyCaregiverNotification(verified, data, authApi: api),
         CaregiverVerification.authorized);
-    expect(requests, 2);
+    expect(requests, 3);
   });
 
   test('invalidated pending alert cannot navigate after another sign-in', () {

@@ -412,6 +412,26 @@ class FcmNotificationService {
     }
     if (!controller.hasVerifiedCaregiver ||
         !controller.canRegisterNotifications) {
+      // A critical data message can arrive while restoration is blocked.
+      // Never expose its details. A typed saved caregiver may receive only
+      // the same generic notice, subject to the current storage snapshot.
+      if (onUnavailable != null &&
+          controller.status == CaregiverSessionStatus.verificationUnavailable &&
+          shouldShowUnavailableAlert(CaregiverVerification.unavailable, data)) {
+        try {
+          final store = SecureCaregiverTokenStore();
+          final saved = await store.readSession();
+          final result = await verifyCaregiverNotification(saved, data);
+          final current = await store.readSession();
+          if (controller.status == CaregiverSessionStatus.verificationUnavailable &&
+              saved?.verifiedCaregiver == true &&
+              current?.type == SessionType.caregiver &&
+              current?.token == saved?.token &&
+              result != CaregiverVerification.denied) {
+            onUnavailable();
+          }
+        } catch (_) {}
+      }
       return;
     }
     final bearer = controller.accessToken;
