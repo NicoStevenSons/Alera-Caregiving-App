@@ -225,7 +225,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       // A logout or account change may have occurred during the request.
       final current = await store.readSession();
       if (current?.token != session?.token ||
-          current?.verifiedCaregiver != true) return;
+          current?.verifiedCaregiver != true) {
+        return;
+      }
     } catch (_) {
       return;
     }
@@ -349,7 +351,9 @@ class FcmNotificationService {
       try {
         final stored = await SecureCaregiverTokenStore().readSession();
         if (stored?.verifiedCaregiver != true ||
-            stored?.type != SessionType.caregiver) return;
+            stored?.type != SessionType.caregiver) {
+          return;
+        }
         if (_startupToken != null && _startupToken != stored!.token) {
           clearPendingCaregiverNotifications();
         }
@@ -363,7 +367,9 @@ class FcmNotificationService {
       return;
     }
     if (!controller.hasVerifiedCaregiver ||
-        !controller.canRegisterNotifications) return;
+        !controller.canRegisterNotifications) {
+      return;
+    }
     final bearer = controller.accessToken;
     if (bearer == null) return;
     final revision = _registrationRevision;
@@ -439,7 +445,9 @@ class FcmNotificationService {
       if (!_sameSession(session, bearer, type, revision)) return;
       final token = await _messaging.getToken();
       if (token == null || token.isEmpty ||
-          !_sameSession(session, bearer, type, revision)) return;
+          !_sameSession(session, bearer, type, revision)) {
+        return;
+      }
       _token = token;
       await _send(token, bearer, type);
       if (!_sameSession(session, bearer, type, revision)) return;
@@ -449,7 +457,9 @@ class FcmNotificationService {
           final client = http.Client();
           try {
             if (!await CaregiverAuthApi(client: client)
-                .verifyCaregiverSession(bearer!)) return;
+                .verifyCaregiverSession(bearer!)) {
+              return;
+            }
           } finally {
             client.close();
           }
