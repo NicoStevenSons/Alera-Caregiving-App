@@ -184,11 +184,11 @@ Future<void> _showReminderNotification(
 bool isCaregiverNotification(Map<String, dynamic> data) =>
     data['type'] == 'ALERT' ||
     (data['type'] == 'HELP_REQUEST' && data['event'] == 'CREATED') ||
-    (data['type'] == 'REMINDER' && data['audience'] == 'CAREGIVER');
+    data['type'] == 'REMINDER';
 
 /// Positive role-and-assignment proof, including in a background isolate.
 /// No payload or token is logged. Patient notifications use their own flow.
-Future<bool> verifyCaregiverNotification(
+Future<CaregiverVerification> verifyCaregiverNotification(
   StoredSession? session,
   Map<String, dynamic> data, {
   CaregiverAuthApi? authApi,
@@ -197,14 +197,16 @@ Future<bool> verifyCaregiverNotification(
   if (session?.type != SessionType.caregiver ||
       session?.verifiedCaregiver != true ||
       patientId is! String) {
-    return false;
+    return CaregiverVerification.denied;
   }
   if (authApi != null) {
     return authApi.verifyCaregiverSession(session!.token, patientId: patientId);
   }
   final client = http.Client();
   try {
-    return await CaregiverAuthApi(client: client).verifyCaregiverSession(
+    return await CaregiverAuthApi(
+      client: client, timeout: const Duration(seconds: 4),
+    ).verifyCaregiverSession(
       session!.token, patientId: patientId,
     );
   } finally {
@@ -212,16 +214,53 @@ Future<bool> verifyCaregiverNotification(
   }
 }
 
+/// Only transient failures on critical ALERT data messages can produce the
+/// privacy-safe fallback. A definitive denial never produces a notice.
+bool shouldShowUnavailableAlert(
+  CaregiverVerification verification,
+  Map<String, dynamic> data,
+) =>
+    verification == CaregiverVerification.unavailable &&
+    data['type'] == 'ALERT' &&
+    AlertSoundCategory.fromPayload(data) == AlertSoundCategory.criticalAlert;
+
+const unavailableAlertTitle = 'Alera update';
+const unavailableAlertBody =
+    'Open Alera to check for updates when your connection is available.';
+
+Future<void> _showUnavailableAlert(
+  FlutterLocalNotificationsPlugin local,
+) => local.show(
+  // A single generic notice, not a patient/alert-derived ID.
+  id: 193714,
+  title: unavailableAlertTitle,
+  body: unavailableAlertBody,
+  notificationDetails: NotificationDetails(
+    android: alertAndroidDetails(
+      AlertSoundCategory.criticalAlert,
+      icon: _smallNotificationIcon,
+      visibility: NotificationVisibility.private,
+      notificationCategory: AndroidNotificationCategory.message,
+    ),
+  ),
+  // No clinical content, identifiers, deep link or action payload.
+);
+
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
   final type = message.data['type'];
   if (type != 'REMINDER_DUE' && type != 'ALERT') return;
+  var unavailableAlert = false;
   if (type == 'ALERT') {
     try {
       final store = SecureCaregiverTokenStore();
       final session = await store.readSession();
-      if (!await verifyCaregiverNotification(session, message.data)) return;
+      final verification = await verifyCaregiverNotification(session, message.data);
+      unavailableAlert = shouldShowUnavailableAlert(verification, message.data);
+      if (verification != CaregiverVerification.authorized && !unavailableAlert) {
+        return;
+      }
       // A logout or account change may have occurred during the request.
       final current = await store.readSession();
       if (current?.token != session?.token ||
@@ -248,6 +287,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     return;
   }
 
+  if (unavailableAlert) {
+    await _showUnavailableAlert(local);
+    return;
+  }
   final data = {...message.data, '_notification_event_id': message.messageId};
   await _showAlertNotification(
     local,
@@ -345,6 +388,7 @@ class FcmNotificationService {
     Map<String, dynamic> data,
     void Function() deliver, {
     bool startup = false,
+    void Function()? onUnavailable,
   }) async {
     final controller = CaregiverSessionController.instance;
     if (startup && controller.status == CaregiverSessionStatus.restoring) {
@@ -376,9 +420,14 @@ class FcmNotificationService {
     final stored = StoredSession(
       bearer, SessionType.caregiver, verifiedCaregiver: true,
     );
-    if (!await verifyCaregiverNotification(stored, data)) return;
-    if (_sameSession(controller, bearer, SessionType.caregiver, revision)) {
+    final verification = await verifyCaregiverNotification(stored, data);
+    if (!_sameSession(controller, bearer, SessionType.caregiver, revision)) {
+      return;
+    }
+    if (verification == CaregiverVerification.authorized) {
       deliver();
+    } else if (shouldShowUnavailableAlert(verification, data)) {
+      onUnavailable?.call();
     }
   }
 
@@ -456,8 +505,9 @@ class FcmNotificationService {
         if (type == SessionType.caregiver) {
           final client = http.Client();
           try {
-            if (!await CaregiverAuthApi(client: client)
-                .verifyCaregiverSession(bearer!)) {
+            if (await CaregiverAuthApi(client: client)
+                .verifyCaregiverSession(bearer!) !=
+                CaregiverVerification.authorized) {
               return;
             }
           } finally {
@@ -535,9 +585,11 @@ class FcmNotificationService {
 
   Future<void> _foreground(RemoteMessage m) async {
     if (isCaregiverNotification(m.data)) {
-      await _caregiverTap(m.data, () {
-        unawaited(_showForeground(m));
-      });
+      await _caregiverTap(
+        m.data,
+        () => unawaited(_showForeground(m)),
+        onUnavailable: () => unawaited(_showUnavailableAlert(_local)),
+      );
       return;
     }
     await _showForeground(m);

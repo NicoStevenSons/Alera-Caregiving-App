@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 
 import '../../../../config/app_config.dart';
 
+enum CaregiverVerification { authorized, denied, unavailable }
+
 class CaregiverAuthApi {
   final http.Client _client;
   final Duration timeout;
@@ -58,7 +60,7 @@ class CaregiverAuthApi {
   /// The patient list alone permits CARE_ADMIN on pre-M1A master.
   /// Both revisions require CAREGIVER and an active assignment for the
   /// read-only reminder-template list. Require positive proof, not a 404.
-  Future<bool> verifyCaregiverSession(
+  Future<CaregiverVerification> verifyCaregiverSession(
     String accessToken, {
     String? patientId,
   }) async {
@@ -74,28 +76,46 @@ class CaregiverAuthApi {
               headers: headers,
             )
             .timeout(timeout);
-        if (response.statusCode != 200) return false;
+        if (response.statusCode != 200) {
+          return _verificationFailure(response.statusCode);
+        }
         final decoded = jsonDecode(response.body);
         final items = decoded is Map ? decoded['items'] : null;
-        if (items is! List || items.isEmpty || items.first is! Map) {
-          return false;
-        }
+        if (items is! List) return CaregiverVerification.unavailable;
+        if (items.isEmpty) return CaregiverVerification.denied;
+        if (items.first is! Map) return CaregiverVerification.unavailable;
         final id = (items.first as Map)['patient_id'];
-        if (id is! String) return false;
+        if (id is! String || !uuid.hasMatch(id)) {
+          return CaregiverVerification.unavailable;
+        }
         patientId = id;
       }
-      if (!uuid.hasMatch(patientId)) return false;
+      if (!uuid.hasMatch(patientId)) return CaregiverVerification.denied;
       final uri = Uri.parse(
         '${AppConfig.backendBaseUrl}/api/v1/reminder-templates',
       ).replace(queryParameters: {'patient_id': patientId, 'limit': '1'});
       final response = await _client.get(uri, headers: headers).timeout(timeout);
-      if (response.statusCode != 200) return false;
+      if (response.statusCode != 200) {
+        return _verificationFailure(response.statusCode, assignmentProbe: true);
+      }
       final decoded = jsonDecode(response.body);
-      return decoded is Map && decoded['items'] is List;
+      return decoded is Map && decoded['items'] is List
+          ? CaregiverVerification.authorized
+          : CaregiverVerification.unavailable;
     } catch (_) {
-      // No patient content, bearer, or upstream errors in logs.
-      return false;
+      // Timeouts, transport errors and malformed responses do not revoke a
+      // credential. No patient content, bearer or upstream error is logged.
+      return CaregiverVerification.unavailable;
     }
+  }
+
+  CaregiverVerification _verificationFailure(
+    int status, {bool assignmentProbe = false}
+  ) {
+    if (status == 401 || status == 403 || (assignmentProbe && status == 404)) {
+      return CaregiverVerification.denied;
+    }
+    return CaregiverVerification.unavailable;
   }
 
   Future<String> login({

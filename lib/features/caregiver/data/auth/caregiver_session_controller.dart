@@ -7,7 +7,12 @@ import '../patients/caregiver_patient_selection_store.dart';
 import '../../../../services/fcm_notification_service.dart';
 import '../../../../Services/monitoring_service.dart';
 
-enum CaregiverSessionStatus { restoring, unauthenticated, authenticated }
+enum CaregiverSessionStatus {
+  restoring,
+  verificationUnavailable,
+  unauthenticated,
+  authenticated,
+}
 
 abstract interface class CaregiverSession {
   String? get accessToken;
@@ -80,6 +85,10 @@ class CaregiverSessionController extends ChangeNotifier
 
   Future<void> restoreSession() async {
     final revision = ++_revision;
+    if (_status == CaregiverSessionStatus.verificationUnavailable) {
+      _status = CaregiverSessionStatus.restoring;
+      notifyListeners();
+    }
     await _serialize(() async {
       StoredSession? stored;
       try {
@@ -93,10 +102,20 @@ class CaregiverSessionController extends ChangeNotifier
       }
       if (revision != _revision) return;
       if (stored?.type == SessionType.caregiver) {
-        final valid = stored!.verifiedCaregiver &&
-            await _authApi.verifyCaregiverSession(stored.token);
+        final verification = stored!.verifiedCaregiver
+            ? await _authApi.verifyCaregiverSession(stored.token)
+            : CaregiverVerification.denied;
         if (revision != _revision) return;
-        if (!valid) {
+        if (verification == CaregiverVerification.unavailable) {
+          // Keep the saved token, but expose neither bearer nor protected UI.
+          _session = null;
+          _status = CaregiverSessionStatus.verificationUnavailable;
+          await _syncMonitoringForSession(null);
+          if (revision != _revision) return;
+          notifyListeners();
+          return;
+        }
+        if (verification == CaregiverVerification.denied) {
           await _discardStoredCaregiver(stored);
           stored = null;
         }
