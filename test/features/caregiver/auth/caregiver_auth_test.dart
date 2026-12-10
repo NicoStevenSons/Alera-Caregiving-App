@@ -6,6 +6,7 @@ import 'package:alera/features/caregiver/data/auth/caregiver_session_controller.
 import 'package:alera/features/caregiver/data/auth/caregiver_token_store.dart';
 import 'package:alera/features/caregiver/presentation/auth/caregiver_auth_gate.dart';
 import 'package:alera/services/fcm_notification_service.dart';
+import 'package:alera/services/notification_sounds/notification_sound_catalog.dart';
 import 'package:alera/services/alert_notification.dart';
 import 'package:alera/services/help_request_notification.dart';
 import 'package:flutter/material.dart';
@@ -153,28 +154,68 @@ void main() {
     ), data, authApi: api), CaregiverVerification.denied);
   });
 
-  test('only temporarily unverified critical alerts get a generic notice', () {
+  test('actual backend ALERT without severity gets generic notice on transient failure', () async {
+    // fcm.py send() on backend master and PR #5: exact keys, synthetic values.
     const data = {
       'type': 'ALERT',
-      'severity': 'CRITICAL',
-      'sound_category': 'CRITICAL_ALERT',
+      'alert_id': '22222222-2222-2222-2222-222222222222',
       'patient_id': '11111111-1111-1111-1111-111111111111',
       'patient_display_name': 'Synthetic Patient',
+      'patient_photo_url': '',
+      'metric_type': 'HR',
       'title': 'Private title',
       'body': 'Private vital measurement',
     };
-    expect(shouldShowUnavailableAlert(CaregiverVerification.unavailable, data),
-        isTrue);
-    for (final state in [CaregiverVerification.denied, CaregiverVerification.authorized]) {
-      expect(shouldShowUnavailableAlert(state, data), isFalse);
+    const saved = StoredSession(
+      'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+    );
+    var status = 503;
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      expect(request.url.queryParameters['patient_id'], data['patient_id']);
+      return http.Response('{"items":[]}', status);
+    }));
+    final unavailable = await verifyCaregiverNotification(saved, data, authApi: api);
+    expect(unavailable, CaregiverVerification.unavailable);
+    expect(shouldShowUnavailableAlert(unavailable, data), isTrue);
+    expect(unavailableAlertSoundCategory(data), AlertSoundCategory.warningAlert);
+
+    for (final code in [401, 403, 404]) {
+      status = code;
+      final denied = await verifyCaregiverNotification(saved, data, authApi: api);
+      expect(denied, CaregiverVerification.denied);
+      expect(shouldShowUnavailableAlert(denied, data), isFalse);
     }
-    expect(shouldShowUnavailableAlert(CaregiverVerification.unavailable,
-        {...data, 'sound_category': 'WARNING_ALERT'}), isFalse);
-    expect(shouldShowUnavailableAlert(CaregiverVerification.unavailable,
-        {'type': 'REMINDER_DUE'}), isFalse);
+    status = 200;
+    final authorized = await verifyCaregiverNotification(saved, data, authApi: api);
+    expect(authorized, CaregiverVerification.authorized);
+    expect(shouldShowUnavailableAlert(authorized, data), isFalse);
     expect(unavailableAlertTitle, 'Alera update');
     expect(unavailableAlertBody,
         'Open Alera to check for updates when your connection is available.');
+  });
+
+  test('generic ALERT fallback keeps existing sound classification', () {
+    const payloads = [
+      ({'type': 'ALERT', 'sound_category': 'CRITICAL_ALERT'},
+          AlertSoundCategory.criticalAlert),
+      ({'type': 'ALERT', 'severity': 'CRITICAL'},
+          AlertSoundCategory.criticalAlert),
+      ({'type': 'ALERT', 'sound_category': 'WARNING_ALERT'},
+          AlertSoundCategory.warningAlert),
+      ({'type': 'ALERT', 'metric_type': 'SYSTEM'},
+          AlertSoundCategory.deviceStatus),
+    ];
+    for (final (data, category) in payloads) {
+      expect(shouldShowUnavailableAlert(
+          CaregiverVerification.unavailable, data), isTrue);
+      expect(unavailableAlertSoundCategory(data), category);
+      expect(shouldShowUnavailableAlert(
+          CaregiverVerification.denied, data), isFalse);
+    }
+    for (final type in ['REMINDER', 'REMINDER_DUE', 'HELP_REQUEST', 'NUDGE']) {
+      expect(shouldShowUnavailableAlert(
+          CaregiverVerification.unavailable, {'type': type}), isFalse);
+    }
   });
 
   test('notification role proof rejects legacy, patient and forbidden sessions', () async {

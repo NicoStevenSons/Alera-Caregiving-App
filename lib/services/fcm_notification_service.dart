@@ -214,15 +214,17 @@ Future<CaregiverVerification> verifyCaregiverNotification(
   }
 }
 
-/// Only transient failures on critical ALERT data messages can produce the
-/// privacy-safe fallback. A definitive denial never produces a notice.
+/// Temporarily unverifiable ALERT data messages may produce the generic
+/// fallback even without severity. Definitive denial never produces a notice.
 bool shouldShowUnavailableAlert(
   CaregiverVerification verification,
   Map<String, dynamic> data,
 ) =>
     verification == CaregiverVerification.unavailable &&
-    data['type'] == 'ALERT' &&
-    AlertSoundCategory.fromPayload(data) == AlertSoundCategory.criticalAlert;
+    data['type'] == 'ALERT';
+
+AlertSoundCategory unavailableAlertSoundCategory(Map<String, dynamic> data) =>
+    AlertSoundCategory.fromPayload(data) ?? AlertSoundCategory.warningAlert;
 
 const unavailableAlertTitle = 'Alera update';
 const unavailableAlertBody =
@@ -230,6 +232,7 @@ const unavailableAlertBody =
 
 Future<void> _showUnavailableAlert(
   FlutterLocalNotificationsPlugin local,
+  AlertSoundCategory category,
 ) => local.show(
   // A single generic notice, not a patient/alert-derived ID.
   id: 193714,
@@ -237,7 +240,7 @@ Future<void> _showUnavailableAlert(
   body: unavailableAlertBody,
   notificationDetails: NotificationDetails(
     android: alertAndroidDetails(
-      AlertSoundCategory.criticalAlert,
+      category,
       icon: _smallNotificationIcon,
       visibility: NotificationVisibility.private,
       notificationCategory: AndroidNotificationCategory.message,
@@ -288,7 +291,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   if (unavailableAlert) {
-    await _showUnavailableAlert(local);
+    await _showUnavailableAlert(
+      local, unavailableAlertSoundCategory(message.data),
+    );
     return;
   }
   final data = {...message.data, '_notification_event_id': message.messageId};
@@ -412,7 +417,7 @@ class FcmNotificationService {
     }
     if (!controller.hasVerifiedCaregiver ||
         !controller.canRegisterNotifications) {
-      // A critical data message can arrive while restoration is blocked.
+      // An ALERT data message can arrive while restoration is blocked.
       // Never expose its details. A typed saved caregiver may receive only
       // the same generic notice, subject to the current storage snapshot.
       if (onUnavailable != null &&
@@ -608,7 +613,9 @@ class FcmNotificationService {
       await _caregiverTap(
         m.data,
         () => unawaited(_showForeground(m)),
-        onUnavailable: () => unawaited(_showUnavailableAlert(_local)),
+        onUnavailable: () => unawaited(
+          _showUnavailableAlert(_local, unavailableAlertSoundCategory(m.data)),
+        ),
       );
       return;
     }
