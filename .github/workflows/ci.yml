@@ -2,7 +2,7 @@ name: Flutter CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, fix/m1a-flutter-auth-compatibility]
   push:
     branches: [main]
   workflow_dispatch:
