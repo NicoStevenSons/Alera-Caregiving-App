@@ -8,6 +8,88 @@ import '../../../../config/app_config.dart';
 
 enum CaregiverVerification { authorized, denied, unavailable }
 
+sealed class CaregiverLoginResult {
+  const CaregiverLoginResult();
+}
+
+final class CaregiverOperationalLogin extends CaregiverLoginResult {
+  final String accessToken;
+  const CaregiverOperationalLogin(this.accessToken);
+}
+
+/// The credential is private to this library; it never enters the normal
+/// session/store. Only read-only profile fields reach the setup screen.
+final class CaregiverSetupRequired extends CaregiverLoginResult {
+  final String _bootstrapToken;
+  final DateTime expiresAt;
+  final String fullName;
+  final String email;
+  final String? phoneNumber;
+  final String householdName;
+  final String householdCode;
+
+  const CaregiverSetupRequired._(
+    this._bootstrapToken, {
+    required this.expiresAt,
+    required this.fullName,
+    required this.email,
+    required this.phoneNumber,
+    required this.householdName,
+    required this.householdCode,
+  });
+
+  bool get expired => !DateTime.now().isBefore(expiresAt);
+}
+
+enum CaregiverSetupFailureKind { denied, invalidPassword, unavailable }
+
+class CaregiverSetupFailure implements Exception {
+  final CaregiverSetupFailureKind kind;
+  const CaregiverSetupFailure(this.kind);
+
+  String get message => switch (kind) {
+    CaregiverSetupFailureKind.denied =>
+      'Your setup session has expired or changed. Sign in with your current password.',
+    CaregiverSetupFailureKind.invalidPassword =>
+      'Choose a different password of 12–1024 characters and confirm it.',
+    CaregiverSetupFailureKind.unavailable =>
+      'Unable to confirm setup. Check your connection and retry, or sign in with your new password if setup already completed.',
+  };
+}
+
+bool validCaregiverSetupPassword(String password, String confirmation) =>
+    password.runes.length >= 12 &&
+    password.runes.length <= 1024 &&
+    password.trim().isNotEmpty &&
+    password == confirmation;
+
+final _uuid = RegExp(
+  r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+);
+
+bool _nonempty(Object? value) => value is String && value.trim().isNotEmpty;
+
+bool _actorProfile(Map actor) =>
+    actor['role'] == 'CAREGIVER' &&
+    actor.containsKey('patient_id') &&
+    actor['patient_id'] == null &&
+    actor['user_id'] is String &&
+    _uuid.hasMatch(actor['user_id'] as String) &&
+    actor['household_id'] is String &&
+    _uuid.hasMatch(actor['household_id'] as String) &&
+    _nonempty(actor['full_name']) &&
+    _nonempty(actor['household_name']) &&
+    _nonempty(actor['household_code']);
+
+bool _sameHouseholdCode(Object? actual, String? expected) =>
+    expected == null ||
+    (actual is String &&
+        actual.trim().toUpperCase() == expected.trim().toUpperCase());
+
+/// Four segments are reserved for M2A bootstrap credentials, not bearers.
+bool isCaregiverBootstrapToken(String token) => token.split('.').length == 4;
+
+
 class CaregiverAuthApi {
   final http.Client _client;
   final Duration timeout;
@@ -57,44 +139,55 @@ class CaregiverAuthApi {
     }
   }
 
-  /// The patient list alone permits CARE_ADMIN on pre-M1A master.
-  /// Both revisions require CAREGIVER and an active assignment for the
-  /// read-only reminder-template list. Require positive proof, not a 404.
+  /// M2A verifies membership independently of resident assignments.
+  /// An older backend without this route is unavailable, never authorized.
   Future<CaregiverVerification> verifyCaregiverSession(
     String accessToken, {
-    String? patientId,
+    String? householdCode,
   }) async {
-    final headers = {'authorization': 'Bearer $accessToken'};
-    final uuid = RegExp(
-      r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
-    );
+    if (isCaregiverBootstrapToken(accessToken)) {
+      return CaregiverVerification.denied;
+    }
     try {
-      if (patientId == null) {
-        final response = await _client
-            .get(
-              Uri.parse('${AppConfig.backendBaseUrl}/api/v1/patients?limit=1'),
-              headers: headers,
-            )
-            .timeout(timeout);
-        if (response.statusCode != 200) {
-          return _verificationFailure(response.statusCode);
-        }
-        final decoded = jsonDecode(response.body);
-        final items = decoded is Map ? decoded['items'] : null;
-        if (items is! List) return CaregiverVerification.unavailable;
-        if (items.isEmpty) return CaregiverVerification.denied;
-        if (items.first is! Map) return CaregiverVerification.unavailable;
-        final id = (items.first as Map)['patient_id'];
-        if (id is! String || !uuid.hasMatch(id)) {
-          return CaregiverVerification.unavailable;
-        }
-        patientId = id;
+      final response = await _client.get(
+        Uri.parse('${AppConfig.backendBaseUrl}/api/v1/auth/caregiver/session'),
+        headers: {'authorization': 'Bearer $accessToken'},
+      ).timeout(timeout);
+      if (response.statusCode != 200) {
+        return _verificationFailure(response.statusCode);
       }
-      if (!uuid.hasMatch(patientId)) return CaregiverVerification.denied;
+      final actor = jsonDecode(response.body);
+      if (actor is! Map || !actor.containsKey('role')) {
+        return CaregiverVerification.unavailable;
+      }
+      if (actor['role'] != 'CAREGIVER' || actor['patient_id'] != null) {
+        return CaregiverVerification.denied;
+      }
+      if (!_actorProfile(actor)) return CaregiverVerification.unavailable;
+      return _sameHouseholdCode(actor['household_code'], householdCode)
+          ? CaregiverVerification.authorized
+          : CaregiverVerification.denied;
+    } catch (_) {
+      return CaregiverVerification.unavailable;
+    }
+  }
+
+  /// A session proof is not authorization for an individual resident.
+  /// This existing read requires both CAREGIVER and an active assignment.
+  Future<CaregiverVerification> verifyPatientAssignment(
+    String accessToken, {
+    required String patientId,
+  }) async {
+    if (isCaregiverBootstrapToken(accessToken) || !_uuid.hasMatch(patientId)) {
+      return CaregiverVerification.denied;
+    }
+    try {
       final uri = Uri.parse(
         '${AppConfig.backendBaseUrl}/api/v1/reminder-templates',
       ).replace(queryParameters: {'patient_id': patientId, 'limit': '1'});
-      final response = await _client.get(uri, headers: headers).timeout(timeout);
+      final response = await _client.get(
+        uri, headers: {'authorization': 'Bearer $accessToken'},
+      ).timeout(timeout);
       if (response.statusCode != 200) {
         return _verificationFailure(response.statusCode, assignmentProbe: true);
       }
@@ -103,8 +196,6 @@ class CaregiverAuthApi {
           ? CaregiverVerification.authorized
           : CaregiverVerification.unavailable;
     } catch (_) {
-      // Timeouts, transport errors and malformed responses do not revoke a
-      // credential. No patient content, bearer or upstream error is logged.
       return CaregiverVerification.unavailable;
     }
   }
@@ -118,7 +209,7 @@ class CaregiverAuthApi {
     return CaregiverVerification.unavailable;
   }
 
-  Future<String> login({
+  Future<CaregiverLoginResult> login({
     required String householdCode,
     required String email,
     required String password,
@@ -149,11 +240,7 @@ class CaregiverAuthApi {
         if (decoded is! Map<String, dynamic>) {
           throw const FormatException('Response must be a JSON object.');
         }
-        final Object? accessToken = decoded['access_token'];
         final Object? tokenType = decoded['token_type'];
-        if (accessToken is! String || accessToken.trim().isEmpty) {
-          throw const FormatException('Missing bearer access token.');
-        }
         // The deployed response model defaults token_type to "bearer", so
         // FastAPI may omit it while still returning a valid login response.
         if (tokenType != null &&
@@ -172,7 +259,59 @@ class CaregiverAuthApi {
             'Unable to verify caregiver access. Please sign in again.',
           );
         }
-        return accessToken;
+        if (actor is! Map<String, dynamic> || actor['patient_id'] != null ||
+            (actor.containsKey('household_code') &&
+                !_sameHouseholdCode(actor['household_code'], householdCode))) {
+          throw const FormatException('Invalid caregiver identity.');
+        }
+        if (decoded['setup_required'] == true) {
+          final bootstrap = decoded['bootstrap_token'];
+          final expiresAt = decoded['expires_at'];
+          final parsedExpiry = expiresAt is String
+              ? DateTime.tryParse(expiresAt)
+              : null;
+          final phone = decoded['phone_number'];
+          final registeredEmail = decoded['email'];
+          if (decoded.containsKey('access_token') ||
+              bootstrap is! String ||
+              !isCaregiverBootstrapToken(bootstrap) ||
+              bootstrap.length > 4096 ||
+              !_uuid.hasMatch(bootstrap.split('.').first) ||
+              !bootstrap.split('.').skip(1).every(
+                (part) => RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(part),
+              ) ||
+              tokenType != 'bearer' ||
+              parsedExpiry == null ||
+              !parsedExpiry.isUtc ||
+              !DateTime.now().isBefore(parsedExpiry) ||
+              !_actorProfile(actor) ||
+              !_sameHouseholdCode(actor['household_code'], householdCode) ||
+              registeredEmail is! String ||
+              registeredEmail.trim().toLowerCase() != email.trim().toLowerCase() ||
+              !decoded.containsKey('phone_number') ||
+              (phone != null && phone is! String)) {
+            throw const FormatException('Invalid setup response.');
+          }
+          return CaregiverSetupRequired._(
+            bootstrap,
+            expiresAt: parsedExpiry,
+            fullName: actor['full_name'] as String,
+            email: registeredEmail,
+            phoneNumber: phone as String?,
+            householdName: actor['household_name'] as String,
+            householdCode: actor['household_code'] as String,
+          );
+        }
+        final accessToken = decoded['access_token'];
+        if ((decoded.containsKey('setup_required') &&
+                decoded['setup_required'] != false) ||
+            decoded.containsKey('bootstrap_token') ||
+            accessToken is! String ||
+            accessToken.trim().isEmpty ||
+            isCaregiverBootstrapToken(accessToken)) {
+          throw const FormatException('Invalid operational login response.');
+        }
+        return CaregiverOperationalLogin(accessToken);
       } on FormatException catch (_, stackTrace) {
         _debugLoginFailure('Invalid login response.', stackTrace);
         throw CaregiverLoginFailure('Unable to sign in. Please try again.');
@@ -185,6 +324,54 @@ class CaregiverAuthApi {
     } on http.ClientException catch (_, stackTrace) {
       _debugLoginFailure('Login network request failed.', stackTrace);
       throw CaregiverLoginFailure('Unable to connect. Please try again.');
+    }
+  }
+
+  Future<void> completeSetup(
+    CaregiverSetupRequired setup, {
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    if (setup.expired) {
+      throw const CaregiverSetupFailure(CaregiverSetupFailureKind.denied);
+    }
+    if (!validCaregiverSetupPassword(newPassword, confirmPassword)) {
+      throw const CaregiverSetupFailure(CaregiverSetupFailureKind.invalidPassword);
+    }
+    try {
+      final response = await _client.post(
+        Uri.parse('${AppConfig.backendBaseUrl}/api/v1/auth/caregiver/setup'),
+        headers: {
+          'authorization': 'Bearer ${setup._bootstrapToken}',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({
+          'new_password': newPassword,
+          'confirm_password': confirmPassword,
+        }),
+      ).timeout(timeout);
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const CaregiverSetupFailure(CaregiverSetupFailureKind.denied);
+      }
+      if (response.statusCode == 422) {
+        throw const CaregiverSetupFailure(CaregiverSetupFailureKind.invalidPassword);
+      }
+      if (response.statusCode != 200) {
+        throw const CaregiverSetupFailure(CaregiverSetupFailureKind.unavailable);
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map ||
+          decoded['status'] != 'SETUP_COMPLETE' ||
+          decoded['login_required'] != true ||
+          decoded.containsKey('access_token') ||
+          decoded.containsKey('bootstrap_token')) {
+        throw const CaregiverSetupFailure(CaregiverSetupFailureKind.unavailable);
+      }
+    } on CaregiverSetupFailure {
+      rethrow;
+    } catch (_) {
+      // Upstream response, password and credential never reach diagnostics.
+      throw const CaregiverSetupFailure(CaregiverSetupFailureKind.unavailable);
     }
   }
 }

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'caregiver_auth_api.dart';
+
 enum SessionType { caregiver, elderlyPatient }
 
 class StoredSession {
@@ -55,7 +57,8 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
         throw const FormatException();
       }
 
-      if (type == SessionType.caregiver && value['role'] != 'CAREGIVER') {
+      if (type == SessionType.caregiver &&
+          (value['role'] != 'CAREGIVER' || isCaregiverBootstrapToken(token))) {
         throw const FormatException();
       }
       final householdCode = value['household_code'];
@@ -89,7 +92,8 @@ class SecureCaregiverTokenStore implements CaregiverTokenStore {
 
   @override
   Future<void> writeSession(StoredSession session) async {
-    if (session.type == SessionType.caregiver && !session.verifiedCaregiver) {
+    if (session.type == SessionType.caregiver &&
+        (!session.verifiedCaregiver || isCaregiverBootstrapToken(session.token))) {
       throw const FormatException('Caregiver role has not been verified.');
     }
     //validation

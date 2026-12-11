@@ -200,13 +200,13 @@ Future<CaregiverVerification> verifyCaregiverNotification(
     return CaregiverVerification.denied;
   }
   if (authApi != null) {
-    return authApi.verifyCaregiverSession(session!.token, patientId: patientId);
+    return authApi.verifyPatientAssignment(session!.token, patientId: patientId);
   }
   final client = http.Client();
   try {
     return await CaregiverAuthApi(
       client: client, timeout: const Duration(seconds: 4),
-    ).verifyCaregiverSession(
+    ).verifyPatientAssignment(
       session!.token, patientId: patientId,
     );
   } finally {

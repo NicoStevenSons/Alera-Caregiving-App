@@ -10,6 +10,7 @@ import '../../../../Services/monitoring_service.dart';
 enum CaregiverSessionStatus {
   restoring,
   verificationUnavailable,
+  setupRequired,
   unauthenticated,
   authenticated,
 }
@@ -33,6 +34,9 @@ class CaregiverSessionController extends ChangeNotifier
   final PatientAuthApi _patientAuthApi;
   CaregiverSessionStatus _status = CaregiverSessionStatus.restoring;
   StoredSession? _session;
+  CaregiverSetupRequired? _setup;
+  bool _setupSubmitting = false;
+  ({String householdCode, String householdName, String email, String message})? _signInHint;
   int _revision = 0;
   bool _signingOut = false;
   Future<void> _storageWork = Future.value();
@@ -54,6 +58,8 @@ class CaregiverSessionController extends ChangeNotifier
   );
 
   CaregiverSessionStatus get status => _status;
+  CaregiverSetupRequired? get setup => _setup;
+  ({String householdCode, String householdName, String email, String message})? get signInHint => _signInHint;
   SessionType? get sessionType => _session?.type;
   bool get hasVerifiedCaregiver =>
       _status == CaregiverSessionStatus.authenticated &&
@@ -85,7 +91,11 @@ class CaregiverSessionController extends ChangeNotifier
 
   Future<void> restoreSession() async {
     final revision = ++_revision;
-    if (_status == CaregiverSessionStatus.verificationUnavailable) {
+    _setup = null;
+    _setupSubmitting = false;
+    _signInHint = null;
+    if (_status == CaregiverSessionStatus.verificationUnavailable ||
+        _status == CaregiverSessionStatus.setupRequired) {
       _status = CaregiverSessionStatus.restoring;
       notifyListeners();
     }
@@ -103,7 +113,7 @@ class CaregiverSessionController extends ChangeNotifier
       if (revision != _revision) return;
       if (stored?.type == SessionType.caregiver) {
         final verification = stored!.verifiedCaregiver
-            ? await _authApi.verifyCaregiverSession(stored.token)
+            ? await _authApi.verifyCaregiverSession(stored.token, householdCode: stored.householdCode)
             : CaregiverVerification.denied;
         if (revision != _revision) return;
         if (verification == CaregiverVerification.unavailable) {
@@ -158,14 +168,41 @@ class CaregiverSessionController extends ChangeNotifier
     required String password,
   }) async {
     final revision = ++_revision;
-    final token = await _authApi.login(
+    _setup = null;
+    _setupSubmitting = false;
+    _signInHint = null;
+    final result = await _authApi.login(
       householdCode: householdCode,
       email: email,
       password: password,
     );
+    if (revision != _revision) return;
+    if (result is CaregiverSetupRequired) {
+      await _serialize(() async {
+        if (revision != _revision) return;
+        // Fail closed, even if an old operational session was present.
+        _signingOut = true;
+        final unregister = FcmNotificationService.instance.unregister(this);
+        FcmNotificationService.instance.clearPendingCaregiverNotifications();
+        _session = null;
+        _status = CaregiverSessionStatus.restoring;
+        notifyListeners();
+        await _tokenStore.clearSession();
+        await _syncMonitoringForSession(null);
+        try {
+          await unregister.timeout(const Duration(seconds: 4));
+        } catch (_) {}
+        if (revision != _revision) return;
+        _setup = result;
+        _status = CaregiverSessionStatus.setupRequired;
+        _signingOut = false;
+        notifyListeners();
+      });
+      return;
+    }
     await _accept(
       StoredSession(
-        token,
+        (result as CaregiverOperationalLogin).accessToken,
         SessionType.caregiver,
         verifiedCaregiver: true,
         householdCode: householdCode.trim(),
@@ -174,8 +211,60 @@ class CaregiverSessionController extends ChangeNotifier
     );
   }
 
+  void _finishSetup(CaregiverSetupRequired setup, String message) {
+    ++_revision;
+    _setup = null;
+    _setupSubmitting = false;
+    _signInHint = (
+      householdCode: setup.householdCode,
+      householdName: setup.householdName,
+      email: setup.email,
+      message: message,
+    );
+    _status = CaregiverSessionStatus.unauthenticated;
+    FcmNotificationService.instance.clearPendingCaregiverNotifications();
+    notifyListeners();
+  }
+
+  void cancelSetup() {
+    final setup = _setup;
+    if (_status != CaregiverSessionStatus.setupRequired || setup == null) return;
+    _finishSetup(setup,
+      'Sign in with your current temporary password, or your new password if setup completed.');
+  }
+
+  Future<void> completeSetup({
+    required String newPassword,
+    required String confirmPassword,
+  }) async {
+    final setup = _setup;
+    if (_status != CaregiverSessionStatus.setupRequired ||
+        setup == null || _setupSubmitting) return;
+    final revision = _revision;
+    _setupSubmitting = true;
+    bool current() => revision == _revision && identical(_setup, setup);
+    try {
+      await _authApi.completeSetup(setup,
+        newPassword: newPassword, confirmPassword: confirmPassword);
+      if (!current()) return;
+      _finishSetup(setup, 'Account setup complete. Sign in with your new password.');
+    } on CaregiverSetupFailure catch (error) {
+      if (!current()) return;
+      if (error.kind == CaregiverSetupFailureKind.denied) {
+        _finishSetup(setup, error.message);
+        return;
+      }
+      rethrow;
+    } finally {
+      if (current()) _setupSubmitting = false;
+    }
+  }
+
   Future<void> accessPatient({required String accessCode}) async {
     final revision = ++_revision;
+    _setup = null;
+    _setupSubmitting = false;
+    _signInHint = null;
     final result = await _patientAuthApi.access(accessCode: accessCode);
 
     await _accept(
@@ -213,6 +302,9 @@ class CaregiverSessionController extends ChangeNotifier
 
   Future<void> _clearLocalSession() async {
     ++_revision;
+    _setup = null;
+    _setupSubmitting = false;
+    _signInHint = null;
     final stored = _session;
     _signingOut = true;
     final unregister = FcmNotificationService.instance.unregister(this);
@@ -245,6 +337,9 @@ class CaregiverSessionController extends ChangeNotifier
   Future<void> logout() async {
     final session = _session;
     ++_revision;
+    _setup = null;
+    _setupSubmitting = false;
+    _signInHint = null;
     _signingOut = true;
     FcmNotificationService.instance.clearPendingCaregiverNotifications();
 
