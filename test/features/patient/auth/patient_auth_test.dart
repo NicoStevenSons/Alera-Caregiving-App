@@ -5,6 +5,8 @@ import 'package:alera/features/elderly/data/api/health_event_api_service.dart';
 
 import 'package:alera/features/caregiver/caregiver_shell.dart';
 import 'package:alera/features/caregiver/data/api/caregiver_alert_api_data_source.dart';
+import 'package:alera/features/caregiver/data/api/caregiver_patient_api_data_source.dart';
+import 'package:alera/features/caregiver/presentation/people/add_patient_page.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_auth_api.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_session_controller.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_token_store.dart';
@@ -335,6 +337,88 @@ void main() {
     expect(session.accessToken, 'patient-token');
     expect((await store.readSession())?.type, SessionType.elderlyPatient);
     expect(monitoringCalls, contains('startMonitoring'));
+  });
+
+  testWidgets('restored zero-assignment caregiver sees empty roster and can open Add Patient',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = SecureCaregiverTokenStore();
+    await store.writeSession(const StoredSession(
+      'zero-resident-bearer', SessionType.caregiver, verifiedCaregiver: true,
+      householdCode: 'AAAA-BBBB',
+    ));
+    final session = controller(store, client: MockClient((request) async {
+      expect(request.url.path, '/api/v1/auth/caregiver/session');
+      expect(request.headers['authorization'], 'Bearer zero-resident-bearer');
+      return http.Response(jsonEncode(caregiverActor()), 200);
+    }));
+    await session.restoreSession();
+    expect(session.hasVerifiedCaregiver, isTrue);
+    var rosterReads = 0;
+    var creations = 0;
+    final patientApi = CaregiverPatientApiDataSource(
+      session: session,
+      client: MockClient((request) async {
+        expect(request.headers['authorization'], 'Bearer zero-resident-bearer');
+        expect(request.url.path, '/api/v1/patients');
+        if (request.method == 'POST') {
+          creations++;
+          final body = jsonDecode(request.body) as Map;
+          expect(body['full_name'], 'Fictional Resident');
+          expect(body.containsKey('household_id'), isFalse);
+          expect(body.containsKey('household_code'), isFalse);
+          return http.Response(jsonEncode({
+            'patient_id': testPatientId,
+            'user_id': '55555555-5555-5555-5555-555555555555',
+            'household_id': caregiverActor()['household_id'],
+            'account_status': 'ACTIVE',
+            'assignment': {'caregiver_user_id': caregiverActor()['user_id']},
+            'full_name': 'Fictional Resident',
+            'created_at': '2026-12-11T00:00:00Z',
+          }), 201);
+        }
+        expect(request.method, 'GET');
+        rosterReads++;
+        return http.Response('{"items":[],"total":0,"limit":100,"offset":0}', 200);
+      }),
+    );
+    await tester.pumpWidget(MaterialApp(home: CaregiverShell(
+      repository: const MockCaregiverRepository(),
+      patientDataSource: patientApi,
+      householdCode: session.householdCode,
+      patientPollingInterval: Duration.zero,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('home-patient-empty')), findsOneWidget);
+    expect(rosterReads, greaterThan(0));
+    expect(creations, 0);
+    await tester.tap(find.text('People').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add Patient'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AddPatientPage), findsOneWidget);
+    expect(tester.widget<AddPatientPage>(find.byType(AddPatientPage)).householdCode,
+      'AAAA-BBBB');
+    expect(creations, 0);
+    await tester.tap(find.text('Start setup'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('patient-name-field')), 'Fictional Resident');
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Skip for now'), 400,
+      scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('Skip for now'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Continue'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create patient').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create patient').last);
+    await tester.pumpAndSettle();
+    expect(creations, 1);
+    expect(monitoringCalls, isNot(contains('startMonitoring')));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('restored patient session starts native monitoring', () async {

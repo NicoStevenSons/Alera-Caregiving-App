@@ -247,7 +247,9 @@ class CaregiverSessionController extends ChangeNotifier
   }) async {
     final setup = _setup;
     if (_status != CaregiverSessionStatus.setupRequired ||
-        setup == null || _setupSubmitting) return;
+        setup == null || _setupSubmitting) {
+      return;
+    }
     final revision = _revision;
     _setupSubmitting = true;
     bool current() => revision == _revision && identical(_setup, setup);
