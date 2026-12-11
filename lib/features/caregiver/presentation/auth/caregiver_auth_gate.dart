@@ -24,6 +24,7 @@ import '../../data/auth/caregiver_auth_api.dart';
 import '../../data/auth/caregiver_session_controller.dart';
 import '../../data/auth/caregiver_token_store.dart';
 import '../../domain/repositories/caregiver_repository.dart';
+import 'caregiver_account_setup.dart';
 import '../../../startup/presentation/alera_startup_screen.dart';
 import '../../../../design_system/widgets/alera_snackbar.dart';
 import '../../../../design_system/alera_spacing.dart';
@@ -303,6 +304,10 @@ class _CaregiverAuthGateState extends State<CaregiverAuthGate> {
           ),
         ),
       ),
+      CaregiverSessionStatus.setupRequired => Theme(
+        data: AleraTheme.caregiver(Theme.of(context)),
+        child: CaregiverAccountSetup(session: _session, setup: _session.setup!),
+      ),
       CaregiverSessionStatus.unauthenticated => Theme(
         data: AleraTheme.caregiver(Theme.of(context)),
         child: HouseholdAuthFlow(sessionController: _session),
@@ -385,6 +390,21 @@ class _HouseholdAuthFlowState extends State<HouseholdAuthFlow> {
   String? _lastAutoSubmittedPatientCode;
   String? _error;
   String? _householdName;
+  String? _signInNotice;
+
+  @override
+  void initState() {
+    super.initState();
+    final hint = widget.sessionController.signInHint;
+    if (hint != null) {
+      _step = _AuthStep.caregiver;
+      _selectedRole = _RoleSelection.caregiver;
+      _household.text = hint.householdCode;
+      _householdName = hint.householdName;
+      _email.text = hint.email;
+      _signInNotice = hint.message;
+    }
+  }
 
   @override
   void dispose() {
@@ -403,6 +423,7 @@ class _HouseholdAuthFlowState extends State<HouseholdAuthFlow> {
       _step = step;
       if (step == _AuthStep.household) _householdName = null;
       _error = null;
+      _signInNotice = null;
       _password.clear();
       _accessCode.clear();
       _lastAutoSubmittedPatientCode = null;
@@ -483,6 +504,7 @@ class _HouseholdAuthFlowState extends State<HouseholdAuthFlow> {
     setState(() {
       _submitting = true;
       _error = null;
+      _signInNotice = null;
     });
 
     try {
@@ -925,6 +947,14 @@ class _HouseholdAuthFlowState extends State<HouseholdAuthFlow> {
                   ),
                   const SizedBox(height: 16),
                   _householdSummary(),
+                  if (_signInNotice != null) ...[
+                    const SizedBox(height: AleraSpacing.medium),
+                    Text(
+                      _signInNotice!,
+                      textAlign: TextAlign.center,
+                      style: AleraTypography.bodySmall,
+                    ),
+                  ],
                   const SizedBox(height: 42),
                   _authTextField(
                     key: const Key('caregiver-email-field'),

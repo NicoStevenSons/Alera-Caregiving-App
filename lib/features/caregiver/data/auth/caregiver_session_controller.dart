@@ -187,7 +187,14 @@ class CaregiverSessionController extends ChangeNotifier
         _session = null;
         _status = CaregiverSessionStatus.restoring;
         notifyListeners();
-        await _tokenStore.clearSession();
+        try {
+          await _tokenStore.clearSession();
+        } catch (_) {
+          await _syncMonitoringForSession(null);
+          if (revision != _revision) return;
+          _finishSetup(result, 'Unable to clear the saved session. Sign in again.');
+          return;
+        }
         await _syncMonitoringForSession(null);
         try {
           await unregister.timeout(const Duration(seconds: 4));
@@ -222,6 +229,7 @@ class CaregiverSessionController extends ChangeNotifier
       message: message,
     );
     _status = CaregiverSessionStatus.unauthenticated;
+    _signingOut = false;
     FcmNotificationService.instance.clearPendingCaregiverNotifications();
     notifyListeners();
   }
