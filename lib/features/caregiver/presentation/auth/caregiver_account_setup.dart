@@ -107,7 +107,7 @@ class _CaregiverAccountSetupState extends State<CaregiverAccountSetup> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('Complete your account before continuing.',
+                  const Text('Complete your account before continuing.',
                       style: AleraTypography.body),
                   const SizedBox(height: AleraSpacing.medium),
                   AleraCard(
@@ -115,7 +115,7 @@ class _CaregiverAccountSetupState extends State<CaregiverAccountSetup> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text('Your account', style: AleraTypography.sectionTitle),
+                        const Text('Your account', style: AleraTypography.sectionTitle),
                         const SizedBox(height: AleraSpacing.medium),
                         _profileField('Full name', profile.fullName),
                         _profileField('Registered email', profile.email),
@@ -124,7 +124,7 @@ class _CaregiverAccountSetupState extends State<CaregiverAccountSetup> {
                         _profileField('Household', profile.householdName),
                         Text(profile.householdCode, style: AleraTypography.caption),
                         const SizedBox(height: AleraSpacing.small),
-                        Text('Contact your care administrator to correct these details.',
+                        const Text('Contact your care administrator to correct these details.',
                             style: AleraTypography.caption),
                       ],
                     ),
@@ -135,9 +135,9 @@ class _CaregiverAccountSetupState extends State<CaregiverAccountSetup> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text('Choose a new password', style: AleraTypography.sectionTitle),
+                        const Text('Choose a new password', style: AleraTypography.sectionTitle),
                         const SizedBox(height: AleraSpacing.small),
-                        Text('Use a different password with at least 12 characters.',
+                        const Text('Use a different password with at least 12 characters.',
                             style: AleraTypography.bodySmall),
                         const SizedBox(height: AleraSpacing.medium),
                         AleraTextField(

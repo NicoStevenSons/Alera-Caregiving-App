@@ -20,6 +20,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../../caregiver/auth/m2c_auth_fixtures.dart';
+
 const testPatientId = 'a076ecdb-ae38-4f84-b490-e714977027ee';
 
 const patientLoginResponse =
@@ -44,11 +46,8 @@ CaregiverSessionController controller(
         client ??
         MockClient(
           (request) async {
-            if (request.url.path == '/api/v1/patients') {
-              return http.Response('{"items":[{"patient_id":"$testPatientId"}]}', 200);
-            }
-            if (request.url.path == '/api/v1/reminder-templates') {
-              return http.Response('{"items":[]}', 200);
+            if (request.url.path == '/api/v1/auth/caregiver/session') {
+              return http.Response(jsonEncode(caregiverActor()), 200);
             }
             return http.Response('{"access_token":"caregiver-token","actor":{"role":"CAREGIVER"}}', 200);
           },
@@ -94,6 +93,185 @@ void main() {
       },
     );
   });
+  testWidgets('pending caregiver must complete setup, then sign in again',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final store = SecureCaregiverTokenStore();
+    var setupCalls = 0;
+    var completed = false;
+    final session = controller(store, client: MockClient((request) async {
+      if (request.url.path == '/api/v1/auth/caregiver/setup') {
+        setupCalls++;
+        expect(request.headers['authorization'], 'Bearer $bootstrapToken');
+        expect(jsonDecode(request.body), {
+          'new_password': permanentPassword,
+          'confirm_password': permanentPassword,
+        });
+        completed = true;
+        return http.Response('{"status":"SETUP_COMPLETE","login_required":true}', 200);
+      }
+      expect(request.url.path, '/api/v1/auth/caregiver/login');
+      final body = jsonDecode(request.body) as Map;
+      if (completed) {
+        expect(body['password'], permanentPassword);
+        return http.Response(jsonEncode({
+          'access_token': 'normal-caregiver-token',
+          'token_type': 'bearer',
+          'actor': caregiverActor(),
+        }), 200);
+      }
+      return http.Response(jsonEncode(pendingLogin()), 200);
+    }));
+    await tester.pumpWidget(MaterialApp(home: CaregiverAuthGate(
+      repository: const MockCaregiverRepository(), sessionController: session,
+    )));
+    await tester.pumpAndSettle();
+    await session.login(householdCode: 'AAAA-BBBB', email: 'care@example.test',
+      password: 'temporary-fictional');
+    await tester.pumpAndSettle();
+    expect(find.text('Account Information Setup'), findsOneWidget);
+    expect(find.text('Synthetic Caregiver'), findsOneWidget);
+    expect(find.text('care@example.test'), findsOneWidget);
+    expect(find.text('09123456789'), findsOneWidget);
+    expect(find.byType(CaregiverShell), findsNothing);
+    expect(session.accessToken, isNull);
+    expect(session.canRegisterNotifications, isFalse);
+    expect(await const FlutterSecureStorage().readAll(), isEmpty);
+    expect(monitoringCalls, isNot(contains('startMonitoring')));
+    final password = find.byKey(const Key('setup-new-password'));
+    final confirm = find.byKey(const Key('setup-confirm-password'));
+    final submit = find.text('Complete setup');
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(setupCalls, 0);
+    await tester.enterText(password, permanentPassword);
+    await tester.enterText(confirm, 'different-fictional-password');
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(setupCalls, 0);
+    await tester.enterText(confirm, permanentPassword);
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(setupCalls, 1);
+    expect(find.text('Account setup complete. Sign in with your new password.'), findsOneWidget);
+    expect(find.byType(CaregiverShell), findsNothing);
+    expect(session.accessToken, isNull);
+    expect(session.setup, isNull);
+    expect(await store.readSession(), isNull);
+    await tester.enterText(find.byKey(const Key('caregiver-password-field')), permanentPassword);
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CaregiverShell), findsOneWidget);
+    expect(session.accessToken, 'normal-caregiver-token');
+    expect((await store.readSession())?.token, 'normal-caregiver-token');
+    expect(monitoringCalls, isNot(contains('startMonitoring')));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('pending setup unavailable, validation and denial keep operational access blocked', () async {
+    final store = SecureCaregiverTokenStore();
+    var code = 503;
+    var posts = 0;
+    final session = controller(store, client: MockClient((request) async {
+      if (request.url.path == '/api/v1/auth/caregiver/login') {
+        return http.Response(jsonEncode(pendingLogin()), 200);
+      }
+      expect(request.url.path, '/api/v1/auth/caregiver/setup');
+      posts++;
+      return http.Response('private backend content', code);
+    }));
+    await session.login(householdCode: 'AAAA-BBBB', email: 'care@example.test',
+      password: 'temporary-fictional');
+    expect(session.status, CaregiverSessionStatus.setupRequired);
+    for (final password in ['short', '            ', List.filled(1025, 'x').join()]) {
+      await expectLater(session.completeSetup(newPassword: password, confirmPassword: password),
+        throwsA(isA<CaregiverSetupFailure>().having((e) => e.kind, 'kind', CaregiverSetupFailureKind.invalidPassword)));
+    }
+    expect(posts, 0);
+    await expectLater(session.completeSetup(newPassword: permanentPassword, confirmPassword: permanentPassword),
+      throwsA(isA<CaregiverSetupFailure>().having((e) => e.kind, 'kind', CaregiverSetupFailureKind.unavailable)));
+    expect(session.setup, isNotNull);
+    expect(session.accessToken, isNull);
+    code = 422;
+    await expectLater(session.completeSetup(newPassword: permanentPassword, confirmPassword: permanentPassword),
+      throwsA(isA<CaregiverSetupFailure>().having((e) => e.kind, 'kind', CaregiverSetupFailureKind.invalidPassword)));
+    expect(session.setup, isNotNull);
+    code = 401;
+    await session.completeSetup(newPassword: permanentPassword, confirmPassword: permanentPassword);
+    expect(session.status, CaregiverSessionStatus.unauthenticated);
+    expect(session.setup, isNull);
+    expect(session.signInHint?.message, contains('expired or changed'));
+    expect(session.canRegisterNotifications, isFalse);
+    expect(await store.readSession(), isNull);
+    expect(posts, 3);
+  });
+
+  test('setup restart never restores bootstrap, and late setup cannot replace patient login', () async {
+    final store = SecureCaregiverTokenStore();
+    final setupReply = Completer<http.Response>();
+    final setupStarted = Completer<void>();
+    final session = controller(store, client: MockClient((request) async {
+      if (request.url.path == '/api/v1/auth/caregiver/login') {
+        return http.Response(jsonEncode(pendingLogin()), 200);
+      }
+      if (request.url.path == '/api/v1/auth/caregiver/setup') {
+        setupStarted.complete();
+        return setupReply.future;
+      }
+      expect(request.url.path, '/api/v1/auth/patient/access');
+      return http.Response(patientLoginResponse, 200);
+    }));
+    await session.login(householdCode: 'AAAA-BBBB', email: 'care@example.test',
+      password: 'temporary-fictional');
+    final restored = controller(store);
+    await restored.restoreSession();
+    expect(restored.status, CaregiverSessionStatus.unauthenticated);
+    expect(restored.setup, isNull);
+    final first = session.completeSetup(newPassword: permanentPassword, confirmPassword: permanentPassword);
+    await setupStarted.future;
+    await session.completeSetup(newPassword: permanentPassword, confirmPassword: permanentPassword);
+    session.cancelSetup();
+    expect(session.setup, isNull);
+    await session.accessPatient(accessCode: 'code');
+    setupReply.complete(http.Response('{"status":"SETUP_COMPLETE","login_required":true}', 200));
+    await first;
+    expect(session.sessionType, SessionType.elderlyPatient);
+    expect(session.accessToken, 'patient-token');
+    expect((await store.readSession())?.token, 'patient-token');
+    expect(monitoringCalls, contains('startMonitoring'));
+  });
+
+  test('late bootstrap login is discarded after cancellation', () async {
+    final store = SecureCaregiverTokenStore();
+    final reply = Completer<http.Response>();
+    final session = controller(store, client: MockClient((_) => reply.future));
+    final login = session.login(householdCode: 'AAAA-BBBB', email: 'care@example.test',
+      password: 'temporary-fictional');
+    await session.clearInvalidSession();
+    reply.complete(http.Response(jsonEncode(pendingLogin()), 200));
+    await login;
+    expect(session.status, CaregiverSessionStatus.unauthenticated);
+    expect(session.setup, isNull);
+    expect(session.canRegisterNotifications, isFalse);
+    expect(await store.readSession(), isNull);
+  });
+
+  test('secure store rejects bootstrap even with caregiver role marker', () async {
+    final store = SecureCaregiverTokenStore();
+    await expectLater(store.writeSession(const StoredSession(
+      bootstrapToken, SessionType.caregiver, verifiedCaregiver: true,
+    )), throwsFormatException);
+    FlutterSecureStorage.setMockInitialValues({'alera_session': jsonEncode({
+      'token': bootstrapToken, 'type': 'caregiver', 'role': 'CAREGIVER',
+    })});
+    expect(await store.readSession(), isNull);
+    expect(await const FlutterSecureStorage().readAll(), isEmpty);
+  });
+
   testWidgets('temporary caregiver restore failure keeps shell closed until retry',
       (tester) async {
     final store = SecureCaregiverTokenStore();
@@ -104,13 +282,8 @@ void main() {
     final session = controller(
       store,
       client: MockClient((request) async {
-        if (request.url.path == '/api/v1/patients') {
-          return http.Response(
-            '{"items":[{"patient_id":"$testPatientId"}]}', 200,
-          );
-        }
-        if (request.url.path == '/api/v1/reminder-templates') {
-          return http.Response('{"items":[]}', available ? 200 : 503);
+        if (request.url.path == '/api/v1/auth/caregiver/session') {
+          return http.Response(jsonEncode(caregiverActor()), available ? 200 : 503);
         }
         fail('Unexpected auth request: ${request.url.path}');
       }),
@@ -144,12 +317,7 @@ void main() {
     final session = controller(
       store,
       client: MockClient((request) async {
-        if (request.url.path == '/api/v1/patients') {
-          return http.Response(
-            '{"items":[{"patient_id":"$testPatientId"}]}', 200,
-          );
-        }
-        if (request.url.path == '/api/v1/reminder-templates') {
+        if (request.url.path == '/api/v1/auth/caregiver/session') {
           started.complete();
           return proof.future;
         }
@@ -161,7 +329,7 @@ void main() {
     await started.future;
     expect(session.canRegisterNotifications, isFalse);
     final patientLogin = session.accessPatient(accessCode: 'code');
-    proof.complete(http.Response('{"items":[]}', 200));
+    proof.complete(http.Response(jsonEncode(caregiverActor()), 200));
     await Future.wait([restore, patientLogin]);
     expect(session.sessionType, SessionType.elderlyPatient);
     expect(session.accessToken, 'patient-token');
