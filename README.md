@@ -7,7 +7,6 @@
     <img src="https://img.shields.io/badge/Dart-3.12.2-0175C2?logo=dart&logoColor=white" alt="Dart 3.12.2" />
     <img src="https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white" alt="Android" />
     <a href="https://github.com/NicoStevenSons/Alera-Caregiving-App/actions/workflows/ci.yml"><img src="https://github.com/NicoStevenSons/Alera-Caregiving-App/actions/workflows/ci.yml/badge.svg?branch=main" alt="Flutter CI" /></a>
-    <img src="https://img.shields.io/badge/Status-In%20Development-8B5CF6" alt="In development" />
   </p>
   <p>
     <a href="#features">Features</a> ·
@@ -227,10 +226,6 @@ Keep changes focused, avoid committing unrelated files, and preserve API compati
 | [AGENTS.md](AGENTS.md) | Repository-specific development instructions |
 | [UI Guide](docs/ui-guide.md) | Design system and UI conventions |
 | [Feature Documentation](docs/) | Feature-specific contracts and implementation notes |
-
-## Project Status
-
-Alera is under active development as an academic capstone project. While the client includes health monitoring, notifications, patient workflows, and local persistence, end-to-end background monitoring and wearable reliability remain subject to device testing. Consult the roadmap and known issues before relying on any feature in a real-world caregiving setting.
 
 ## Privacy and Data Protection
 
