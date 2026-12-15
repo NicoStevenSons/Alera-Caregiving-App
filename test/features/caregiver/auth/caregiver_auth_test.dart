@@ -5,12 +5,391 @@ import 'package:alera/features/caregiver/data/auth/caregiver_auth_api.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_session_controller.dart';
 import 'package:alera/features/caregiver/data/auth/caregiver_token_store.dart';
 import 'package:alera/features/caregiver/presentation/auth/caregiver_auth_gate.dart';
+import 'package:alera/services/fcm_notification_service.dart';
+import 'package:alera/services/notification_sounds/notification_sound_catalog.dart';
+import 'package:alera/services/alert_notification.dart';
+import 'package:alera/services/help_request_notification.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+import 'm2c_auth_fixtures.dart';
+
 void main() {
+  test('M2A setup is discriminated from operational login and sends only setup bearer', () async {
+    var requests = 0;
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      requests++;
+      if (request.url.path == '/api/v1/auth/caregiver/login') {
+        expect(request.headers['authorization'], isNull);
+        expect(jsonDecode(request.body), {
+          'household_code': 'AAAA-BBBB',
+          'email': 'care@example.test',
+          'password': 'temporary-fictional',
+        });
+        return http.Response(jsonEncode(pendingLogin()), 200);
+      }
+      expect(request.url.path, '/api/v1/auth/caregiver/setup');
+      expect(request.method, 'POST');
+      expect(request.headers['authorization'], 'Bearer $bootstrapToken');
+      expect(jsonDecode(request.body), {
+        'new_password': permanentPassword,
+        'confirm_password': permanentPassword,
+      });
+      return http.Response('{"status":"SETUP_COMPLETE","login_required":true}', 200);
+    }));
+    final result = await api.login(householdCode: 'AAAA-BBBB',
+      email: 'care@example.test', password: 'temporary-fictional');
+    expect(result, isA<CaregiverSetupRequired>());
+    final setup = result as CaregiverSetupRequired;
+    expect(setup.fullName, 'Synthetic Caregiver');
+    expect(setup.email, 'care@example.test');
+    expect(setup.phoneNumber, '09123456789');
+    expect(setup.householdCode, 'AAAA-BBBB');
+    await api.completeSetup(setup, newPassword: permanentPassword,
+      confirmPassword: permanentPassword);
+    expect(requests, 2);
+  });
+
+  test('rejects malformed, expired, mixed and wrong-scope setup responses', () async {
+    for (final response in [
+      {...pendingLogin(), 'access_token': 'unexpected-operational'},
+      {...pendingLogin(), 'setup_required': 'true'},
+      {...pendingLogin(), 'setup_required': false},
+      {...pendingLogin(), 'bootstrap_token': 'normal.jwt.token'},
+      {...pendingLogin(), 'bootstrap_token': 'bad.header.claims.signature'},
+      pendingLogin(expiresAt: DateTime.utc(2000)),
+      {...pendingLogin(), 'expires_at': 'not-a-date'},
+      {...pendingLogin(), 'actor': {...caregiverActor(), 'role': 'CARE_ADMIN'}},
+      {...pendingLogin(), 'actor': {...caregiverActor(), 'patient_id': 'foreign'}},
+      {...pendingLogin(), 'actor': caregiverActor(householdCode: 'CCCC-DDDD')},
+      {...pendingLogin(), 'email': 'different@example.test'},
+      {...pendingLogin(), 'phone_number': 123},
+      {'actor': caregiverActor(), 'access_token': bootstrapToken},
+    ]) {
+      final store = _MemoryTokenStore();
+      final session = CaregiverSessionController(tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((_) async =>
+          http.Response(jsonEncode(response), 200))));
+      await expectLater(session.login(householdCode: 'AAAA-BBBB',
+        email: 'care@example.test', password: 'temporary-fictional'),
+        throwsA(isA<CaregiverLoginFailure>()));
+      expect(store.session, isNull);
+      expect(session.setup, isNull);
+      expect(session.accessToken, isNull);
+      expect(session.canRegisterNotifications, isFalse);
+      session.dispose();
+    }
+  });
+
+  test('new session proof accepts a valid actor without requesting residents', () async {
+    var requests = 0;
+    var response = caregiverActor();
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      requests++;
+      expect(request.url.path, '/api/v1/auth/caregiver/session');
+      expect(request.headers['authorization'], 'Bearer saved-token');
+      return http.Response(jsonEncode(response), 200);
+    }));
+    expect(await api.verifyCaregiverSession('saved-token', householdCode: 'AAAA-BBBB'),
+      CaregiverVerification.authorized);
+    response = caregiverActor(householdCode: 'CCCC-DDDD');
+    expect(await api.verifyCaregiverSession('saved-token', householdCode: 'AAAA-BBBB'),
+      CaregiverVerification.denied);
+    response = {...caregiverActor(), 'role': 'CARE_ADMIN'};
+    expect(await api.verifyCaregiverSession('saved-token'), CaregiverVerification.denied);
+    response = {...caregiverActor(), 'user_id': 'malformed'};
+    expect(await api.verifyCaregiverSession('saved-token'), CaregiverVerification.unavailable);
+    expect(await api.verifyCaregiverSession(bootstrapToken), CaregiverVerification.denied);
+    expect(requests, 4);
+  });
+
+  test('membership proof alone never authorizes target-patient notifications', () async {
+    final paths = <String>[];
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      paths.add(request.url.path);
+      if (request.url.path == '/api/v1/auth/caregiver/session') {
+        return http.Response(jsonEncode(caregiverActor()), 200);
+      }
+      expect(request.url.queryParameters['patient_id'],
+        '44444444-4444-4444-4444-444444444444');
+      return http.Response('{}', 404);
+    }));
+    expect(await api.verifyCaregiverSession('saved-token'), CaregiverVerification.authorized);
+    const stored = StoredSession('saved-token', SessionType.caregiver, verifiedCaregiver: true);
+    const data = {'type': 'ALERT', 'patient_id': '44444444-4444-4444-4444-444444444444'};
+    final proof = await verifyCaregiverNotification(stored, data, authApi: api);
+    expect(proof, CaregiverVerification.denied);
+    expect(shouldShowUnavailableAlert(proof, data), isFalse);
+    expect(await verifyCaregiverNotification(const StoredSession(
+      bootstrapToken, SessionType.caregiver, verifiedCaregiver: true,
+    ), data, authApi: api), CaregiverVerification.denied);
+    expect(paths, ['/api/v1/auth/caregiver/session', '/api/v1/reminder-templates']);
+  });
+
+  for (final role in ['CARE_ADMIN', 'ELDERLY_PATIENT', 'unknown', null]) {
+    test('login rejects non-caregiver role $role without saving', () async {
+      final store = _MemoryTokenStore();
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((_) async =>
+          http.Response(jsonEncode({
+            'access_token': 'synthetic-bearer',
+            'actor': {'role': role},
+          }), 200))),
+      );
+      await expectLater(
+        session.login(householdCode: 'AAAA-BBBB',
+          email: 'care@example.test', password: 'synthetic-password'),
+        throwsA(isA<CaregiverLoginFailure>()),
+      );
+      expect(store.session, isNull);
+      expect(session.hasVerifiedCaregiver, isFalse);
+      expect(session.canRegisterNotifications, isFalse);
+    });
+  }
+
+  for (final status in [401, 403]) {
+    test('restore rejects definitive session proof HTTP $status', () async {
+      final store = _MemoryTokenStore();
+      await store.writeSession(const StoredSession(
+        'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+      ));
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((request) async {
+          expect(request.url.path, '/api/v1/auth/caregiver/session');
+          return http.Response('{}', status);
+        })),
+      );
+      await session.restoreSession();
+      expect(session.status, CaregiverSessionStatus.unauthenticated);
+      expect(session.accessToken, isNull);
+      expect(store.session, isNull);
+      expect(session.canRegisterNotifications, isFalse);
+    });
+  }
+
+  test('restore rejects legacy marker and retains typed session offline', () async {
+    for (final verified in [false, true]) {
+      final store = _MemoryTokenStore();
+      await store.writeSession(StoredSession(
+        'saved-token', SessionType.caregiver, verifiedCaregiver: verified,
+      ));
+      var requests = 0;
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((_) async {
+          requests++;
+          throw http.ClientException('offline');
+        })),
+      );
+      await session.restoreSession();
+      expect(session.accessToken, isNull);
+      expect(store.session?.token, verified ? 'saved-token' : null);
+      expect(session.status, verified
+          ? CaregiverSessionStatus.verificationUnavailable
+          : CaregiverSessionStatus.unauthenticated);
+      expect(session.canRegisterNotifications, isFalse);
+      expect(requests, verified ? 1 : 0);
+    }
+  });
+
+  for (final status in [404, 429, 500, 503]) {
+    test('temporary HTTP $status keeps saved credentials and permits retry', () async {
+      final store = _MemoryTokenStore();
+      const saved = StoredSession(
+        'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+      );
+      await store.writeSession(saved);
+      var available = false;
+      final session = CaregiverSessionController(
+        tokenStore: store,
+        authApi: CaregiverAuthApi(client: MockClient((request) async {
+          expect(request.url.path, '/api/v1/auth/caregiver/session');
+          return http.Response(jsonEncode(caregiverActor()), available ? 200 : status);
+        })),
+      );
+      await session.restoreSession();
+      expect(session.status, CaregiverSessionStatus.verificationUnavailable);
+      expect(session.accessToken, isNull);
+      expect(session.canRegisterNotifications, isFalse);
+      expect(store.session, same(saved));
+      available = true;
+      await session.restoreSession();
+      expect(session.hasVerifiedCaregiver, isTrue);
+      expect(session.accessToken, saved.token);
+    });
+  }
+
+  test('timeout and malformed response are temporarily unverifiable', () async {
+    final timeout = CaregiverAuthApi(
+      timeout: const Duration(milliseconds: 1),
+      client: MockClient((_) => Completer<http.Response>().future),
+    );
+    expect(await timeout.verifyCaregiverSession('saved-token'),
+        CaregiverVerification.unavailable);
+    final malformed = CaregiverAuthApi(
+      client: MockClient((_) async => http.Response('invalid', 200)),
+    );
+    expect(await malformed.verifyCaregiverSession('saved-token'),
+        CaregiverVerification.unavailable);
+  });
+
+  test('real missed-reminder payload uses caregiver guard without audience', () async {
+    const data = {
+      'type': 'REMINDER',
+      'occurrence_id': '11111111-1111-1111-1111-111111111111',
+      'template_id': '22222222-2222-2222-2222-222222222222',
+      'patient_id': '33333333-3333-3333-3333-333333333333',
+    };
+    expect(isCaregiverNotification(data), isTrue);
+    expect(isCaregiverNotification({...data, 'type': 'REMINDER_DUE'}), isFalse);
+    expect(await verifyCaregiverNotification(null, data),
+        CaregiverVerification.denied);
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      expect(request.url.queryParameters['patient_id'], data['patient_id']);
+      return http.Response('{}', 403);
+    }));
+    expect(await verifyCaregiverNotification(const StoredSession(
+      'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+    ), data, authApi: api), CaregiverVerification.denied);
+  });
+
+  test('actual backend ALERT without severity gets generic notice on transient failure', () async {
+    // fcm.py send() on backend master and PR #5: exact keys, synthetic values.
+    const data = {
+      'type': 'ALERT',
+      'alert_id': '22222222-2222-2222-2222-222222222222',
+      'patient_id': '11111111-1111-1111-1111-111111111111',
+      'patient_display_name': 'Synthetic Patient',
+      'patient_photo_url': '',
+      'metric_type': 'HR',
+      'title': 'Private title',
+      'body': 'Private vital measurement',
+    };
+    const saved = StoredSession(
+      'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+    );
+    var status = 503;
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      expect(request.url.queryParameters['patient_id'], data['patient_id']);
+      return http.Response('{"items":[]}', status);
+    }));
+    final unavailable = await verifyCaregiverNotification(saved, data, authApi: api);
+    expect(unavailable, CaregiverVerification.unavailable);
+    expect(shouldShowUnavailableAlert(unavailable, data), isTrue);
+    expect(unavailableAlertSoundCategory(data), AlertSoundCategory.warningAlert);
+
+    for (final code in [401, 403, 404]) {
+      status = code;
+      final denied = await verifyCaregiverNotification(saved, data, authApi: api);
+      expect(denied, CaregiverVerification.denied);
+      expect(shouldShowUnavailableAlert(denied, data), isFalse);
+    }
+    status = 200;
+    final authorized = await verifyCaregiverNotification(saved, data, authApi: api);
+    expect(authorized, CaregiverVerification.authorized);
+    expect(shouldShowUnavailableAlert(authorized, data), isFalse);
+    expect(unavailableAlertTitle, 'Alera update');
+    expect(unavailableAlertBody,
+        'Open Alera to check for updates when your connection is available.');
+  });
+
+  test('generic ALERT fallback keeps existing sound classification', () {
+    const payloads = [
+      ({'type': 'ALERT', 'sound_category': 'CRITICAL_ALERT'},
+          AlertSoundCategory.criticalAlert),
+      ({'type': 'ALERT', 'severity': 'CRITICAL'},
+          AlertSoundCategory.criticalAlert),
+      ({'type': 'ALERT', 'sound_category': 'WARNING_ALERT'},
+          AlertSoundCategory.warningAlert),
+      ({'type': 'ALERT', 'metric_type': 'SYSTEM'},
+          AlertSoundCategory.deviceStatus),
+    ];
+    for (final (data, category) in payloads) {
+      expect(shouldShowUnavailableAlert(
+          CaregiverVerification.unavailable, data), isTrue);
+      expect(unavailableAlertSoundCategory(data), category);
+      expect(shouldShowUnavailableAlert(
+          CaregiverVerification.denied, data), isFalse);
+    }
+    for (final type in ['REMINDER', 'REMINDER_DUE', 'HELP_REQUEST', 'NUDGE']) {
+      expect(shouldShowUnavailableAlert(
+          CaregiverVerification.unavailable, {'type': type}), isFalse);
+    }
+  });
+
+  test('notification role proof rejects legacy, patient and forbidden sessions', () async {
+    const patientId = '11111111-1111-1111-1111-111111111111';
+    final data = {'type': 'ALERT', 'patient_id': patientId};
+    var requests = 0;
+    var status = 403;
+    final api = CaregiverAuthApi(client: MockClient((request) async {
+      requests++;
+      expect(request.url.path, '/api/v1/reminder-templates');
+      expect(request.url.queryParameters['patient_id'], patientId);
+      expect(request.headers['authorization'], 'Bearer saved-token');
+      return http.Response('{"items":[]}', status);
+    }));
+    expect(isCaregiverNotification(data), isTrue);
+    expect(isCaregiverNotification({'type': 'REMINDER_DUE'}), isFalse);
+    for (final stored in [
+      null,
+      const StoredSession('saved-token', SessionType.caregiver),
+      const StoredSession('saved-token', SessionType.elderlyPatient),
+    ]) {
+      expect(await verifyCaregiverNotification(stored, data, authApi: api),
+          CaregiverVerification.denied);
+    }
+    expect(requests, 0);
+    const verified = StoredSession(
+      'saved-token', SessionType.caregiver, verifiedCaregiver: true,
+    );
+    expect(await verifyCaregiverNotification(verified, data, authApi: api),
+        CaregiverVerification.denied);
+    status = 503;
+    expect(await verifyCaregiverNotification(verified, data, authApi: api),
+        CaregiverVerification.unavailable);
+    status = 200;
+    expect(await verifyCaregiverNotification(verified, data, authApi: api),
+        CaregiverVerification.authorized);
+    expect(requests, 3);
+  });
+
+  test('invalidated pending alert cannot navigate after another sign-in', () {
+    final bus = NotificationTapBus();
+    bus.handle(AlertNotification.parse({
+      'type': 'ALERT',
+      'alert_id': '11111111-1111-1111-1111-111111111111',
+    }));
+    bus.clearPending();
+    final delivered = <AlertNotification>[];
+    final unsubscribe = bus.subscribe(delivered.add);
+    expect(delivered, isEmpty);
+    unsubscribe();
+  });
+
+  test('clearing caregiver help taps preserves patient status updates', () {
+    final bus = HelpRequestNotificationBus();
+    const id = '11111111-1111-1111-1111-111111111111';
+    const patient = '22222222-2222-2222-2222-222222222222';
+    bus.handle(HelpRequestNotification.parse({
+      'type': 'HELP_REQUEST', 'event': 'CREATED', 'status': 'PENDING',
+      'help_request_id': id, 'patient_id': patient,
+    }));
+    bus.handle(HelpRequestNotification.parse({
+      'type': 'HELP_REQUEST', 'event': 'ACKNOWLEDGED', 'status': 'ACKNOWLEDGED',
+      'help_request_id': id, 'patient_id': patient,
+    }));
+    bus.clearPendingCaregiver();
+    final events = <HelpRequestNotificationEvent>[];
+    final unsubscribe = bus.subscribe((event) => events.add(event.event));
+    expect(events, [HelpRequestNotificationEvent.acknowledged]);
+    unsubscribe();
+  });
+
   test('household validation is public and returns its name', () async {
     final api = CaregiverAuthApi(
       client: MockClient((request) async {
@@ -51,6 +430,11 @@ void main() {
     final _MemoryTokenStore store = _MemoryTokenStore();
     final CaregiverAuthApi authApi = CaregiverAuthApi(
       client: MockClient((http.Request request) async {
+        if (request.method == 'GET') {
+          expect(request.headers['authorization'], 'Bearer test-access-token');
+          expect(request.url.path, '/api/v1/auth/caregiver/session');
+          return http.Response(jsonEncode(caregiverActor(householdCode: 'TEST-HOUSEHOLD')), 200);
+        }
         expect(request.method, 'POST');
         expect(request.url.path, '/api/v1/auth/caregiver/login');
         expect(request.headers['content-type'], 'application/json');
@@ -123,13 +507,14 @@ void main() {
         ),
       );
 
-      final String token = await authApi.login(
+      final result = await authApi.login(
         householdCode: 'TEST-HOUSEHOLD',
         email: 'caregiver@example.test',
         password: 'test-password',
       );
 
-      expect(token, 'default-bearer-token');
+      expect(result, isA<CaregiverOperationalLogin>());
+      expect((result as CaregiverOperationalLogin).accessToken, 'default-bearer-token');
     },
   );
 

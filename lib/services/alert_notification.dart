@@ -88,6 +88,8 @@ class NotificationTapBus {
     };
   }
 
+  void clearPending() => _pending.clear();
+
   void handle(AlertNotification? event) {
     if (event == null || !_seen.add(event.eventId)) return;
     // Bound memory while retaining recent notification identities.
