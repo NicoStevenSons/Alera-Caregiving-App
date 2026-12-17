@@ -3,6 +3,7 @@ plugins {
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
     id("com.google.gms.google-services")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -54,6 +55,24 @@ dependencies {
     coreLibraryDesugaring(
         "com.android.tools:desugar_jdk_libs:2.1.5"
         )
+
+    val roomVersion = "2.8.4"
+
+    implementation(
+        "androidx.room:room-runtime:$roomVersion"
+    )
+
+    ksp(
+        "androidx.room:room-compiler:$roomVersion"
+    )
+
+    implementation(
+        "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
+    )
+
+    implementation(
+        "androidx.work:work-runtime-ktx:2.11.0"
+    )
 }
 
 flutter {
