@@ -4,6 +4,7 @@ import 'dart:async';
 import '../features/elderly/data/api/activity_data_api_service.dart';
 import 'activity_data_mapper.dart';
 
+import 'monitoring_service.dart';
 import '../config/app_config.dart';
 import '../models/device_status_data.dart';
 import '../models/heart_rate_data.dart';
@@ -172,6 +173,10 @@ class WatchListenerController {
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();
     }
+
+  onHeartRateUpdated(data);
+  if (MonitoringService.nativeVitals) return;
+
   }
 
   Future<void> _handleSpO2(SpO2Data data) async {
@@ -222,5 +227,9 @@ class WatchListenerController {
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();
     }
+
+  onSpO2Updated(data);
+  if (MonitoringService.nativeVitals) return;
+
   }
 }

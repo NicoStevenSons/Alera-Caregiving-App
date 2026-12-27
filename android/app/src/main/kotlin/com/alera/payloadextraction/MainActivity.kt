@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 
 import com.alera.payloadextraction.health.StepsDataReader
 import com.alera.payloadextraction.health.SleepDataReader
+import com.alera.payloadextraction.session.MonitoringSession
+import com.alera.payloadextraction.session.MonitoringSessionStore
 
 
 class MainActivity : FlutterFragmentActivity() {
@@ -688,6 +690,49 @@ MethodChannel(
 ).setMethodCallHandler { call, result ->
 
     when (call.method) {
+
+        "setVitalSession" -> {
+    val app = applicationContext
+    val clear = call.arguments == null
+
+    if (clear) {
+        pendingMonitoringStart?.result?.success(false)
+        pendingMonitoringStart = null
+    }
+
+    lifecycleScope.launch {
+        try {
+            if (clear) {
+                MonitoringSessionStore.clear(app)
+            } else {
+                val session = MonitoringSession(
+                    patientId = requireNotNull(
+                        call.argument<String>("patientId")
+                    ),
+                    accessToken = requireNotNull(
+                        call.argument<String>("accessToken")
+                    ),
+                    baseUrl = requireNotNull(
+                        call.argument<String>("baseUrl")
+                    )
+                )
+
+                MonitoringSessionStore.save(app, session)
+
+                VitalUploadWorker.enqueue(app)
+            }
+
+            result.success(null)
+
+        } catch (_: Exception) {
+            result.error(
+                "SESSION_FAILED",
+                "Cannot update monitoring session",
+                null
+            )
+        }
+    }
+}
 
         "startMonitoring" -> {
 
