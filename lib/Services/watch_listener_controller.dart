@@ -145,6 +145,9 @@ class WatchListenerController {
   Future<void> _handleHeartRate(HeartRateData data) async {
     onHeartRateUpdated(data);
 
+    // Native Android persistence owns HR queueing when enabled.
+    if (MonitoringService.nativeVitals) return;
+
     final int? bpm = data.bpm;
     final String? measuredAt = data.measuredAt;
 
@@ -174,13 +177,13 @@ class WatchListenerController {
       await fifoUploadService.processQueue();
     }
 
-  onHeartRateUpdated(data);
-  if (MonitoringService.nativeVitals) return;
-
   }
 
   Future<void> _handleSpO2(SpO2Data data) async {
     onSpO2Updated(data);
+
+    // Native Android persistence owns SpO2 queueing when enabled.
+    if (MonitoringService.nativeVitals) return;
 
     final double? percent = data.percent;
     final String? measuredAt = data.measuredAt;
@@ -227,9 +230,6 @@ class WatchListenerController {
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();
     }
-
-  onSpO2Updated(data);
-  if (MonitoringService.nativeVitals) return;
 
   }
 }
