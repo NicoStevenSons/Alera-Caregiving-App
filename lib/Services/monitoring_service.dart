@@ -28,14 +28,7 @@ class MonitoringService {
       'baseUrl': AppConfig.backendBaseUrl,
     };
 
-    // Persist the native session before monitoring can emit watch events.
-    // This closes the gap where the receiver could run before credentials
-    // were available to the persistence layer.
-    if (nativeVitals) {
-      await _channel.invokeMethod<void>('setVitalSession', args);
-    } else {
-      await _channel.invokeMethod<void>('setVitalSession');
-    }
+    await _channel.invokeMethod<void>('setVitalSession');
 
     if (revision != _revision) return;
 
@@ -44,10 +37,13 @@ class MonitoringService {
       args,
     );
 
-    // Do not leave a native session active when monitoring failed to start.
-    // A newer start/stop operation owns session state if the revision changed.
-    if (nativeVitals && started != true && revision == _revision) {
-      await _channel.invokeMethod<void>('setVitalSession');
+    if (nativeVitals &&
+        started == true &&
+        revision == _revision) {
+      await _channel.invokeMethod<void>(
+        'setVitalSession',
+        args,
+      );
     }
   }
 
