@@ -127,4 +127,35 @@ interface VitalDao {
     suspend fun getDeadLetterCount(
         patientId: String
     ): Int
+
+
+    //save the final upload payload only once
+@Query("""
+    UPDATE vital_queue
+    SET uploadPayloadJson = :json
+    WHERE id = :id
+    AND patientId = :patientId
+    AND queueStatus = 'PENDING'
+    AND uploadPayloadJson IS NULL
+""")
+suspend fun saveUploadPayloadIfAbsent(
+    id: Long,
+    patientId: String,
+    json: String
+): Int
+
+
+//retrieve the previously prepared upload payload
+@Query("""
+    SELECT uploadPayloadJson
+    FROM vital_queue
+    WHERE id = :id
+    AND patientId = :patientId
+    AND queueStatus = 'PENDING'
+    LIMIT 1
+""")
+suspend fun getUploadPayload(
+    id: Long,
+    patientId: String
+): String?
 }

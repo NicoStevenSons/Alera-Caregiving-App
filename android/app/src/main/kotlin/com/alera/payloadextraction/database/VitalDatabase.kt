@@ -16,12 +16,15 @@ abstract class VitalDatabase : RoomDatabase() {
 
     companion object {
 
-        private const val DATABASE_NAME = "alera_vitals.db"
+        private const val DATABASE_NAME =
+            "alera_vitals.db"
 
         @Volatile
         private var INSTANCE: VitalDatabase? = null
 
-        fun getInstance(context: Context): VitalDatabase {
+        fun getInstance(
+            context: Context
+        ): VitalDatabase {
 
             return INSTANCE ?: synchronized(this) {
 

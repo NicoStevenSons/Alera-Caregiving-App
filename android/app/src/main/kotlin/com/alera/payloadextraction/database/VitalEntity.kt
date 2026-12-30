@@ -26,7 +26,8 @@ data class VitalEntity(
     val patientId: String,
 
     val metricType: String,
-
+    
+    //Original 
     val payloadJson: String,
 
     val recordedAt: String,
@@ -37,6 +38,8 @@ data class VitalEntity(
 
     val lastError: String? = null,
 
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+
+    val uploadPayloadJson: String? = null
 
 )

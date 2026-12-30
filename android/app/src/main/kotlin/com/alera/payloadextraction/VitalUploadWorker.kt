@@ -1,5 +1,9 @@
 package com.alera.payloadextraction
 
+import com.alera.payloadextraction.database.VitalDao
+import com.alera.payloadextraction.database.VitalEntity
+import com.alera.payloadextraction.mapper.VitalFreshnessPolicy
+import java.time.format.DateTimeParseException
 import android.content.Context
 import androidx.work.*
 import com.alera.payloadextraction.database.VitalDatabase
@@ -201,5 +205,70 @@ class VitalUploadWorker(
 
             conn.disconnect()
         }
+    }
+
+
+    private suspend fun prepareUploadPayload(
+        dao: VitalDao,
+        row: VitalEntity
+    ): String? {
+
+        
+        row.uploadPayloadJson?.let {
+            return it
+        }
+
+        val prepared = try {
+
+            VitalFreshnessPolicy.preparePayload(
+                payloadJson = row.payloadJson,
+                recordedAt = row.recordedAt
+            )
+
+        } catch (_: JSONException) {
+
+            dao.moveToDeadLetter(
+                row.id,
+                row.patientId,
+                "Invalid measurement JSON"
+            )
+
+            return null
+
+        } catch (_: DateTimeParseException) {
+
+            dao.moveToDeadLetter(
+                row.id,
+                row.patientId,
+                "Invalid measurement timestamp"
+            )
+
+            return null
+
+        } catch (_: IllegalArgumentException) {
+
+            dao.moveToDeadLetter(
+                row.id,
+                row.patientId,
+                "Measurement timestamp mismatch"
+            )
+
+            return null
+        }
+
+
+        //persist before performing HTTP request
+        dao.saveUploadPayloadIfAbsent(
+            id = row.id,
+            patientId = row.patientId,
+            json = prepared
+        )
+
+
+        //use the authoritative stored payload
+        return dao.getUploadPayload(
+            id = row.id,
+            patientId = row.patientId
+        )
     }
 }
