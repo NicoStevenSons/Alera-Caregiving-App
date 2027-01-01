@@ -6,6 +6,7 @@ import '../features/caregiver/data/auth/caregiver_token_store.dart';
 import '../features/elderly/data/api/health_event_api_service.dart';
 import 'fifo_upload_service.dart';
 import 'upload_queue_service.dart';
+import 'monitoring_service.dart';
 
 const String aleraBackgroundSyncTask = 'aleraBackgroundSyncTask';
 
@@ -18,6 +19,15 @@ void callbackDispatcher() {
     WidgetsFlutterBinding.ensureInitialized();
 
     if (task != aleraBackgroundSyncTask) {
+      return true;
+    }
+
+    //kotlin setup owns vital uploads when native mode is enabled(prevent duplicates)
+    if (MonitoringService.nativeVitals) {
+      debugPrint(
+        'Flutter background sync skipped. '
+        'Native uploader is enabled.',
+      );
       return true;
     }
 

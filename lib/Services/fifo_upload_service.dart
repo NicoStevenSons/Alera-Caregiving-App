@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'monitoring_service.dart';
+
 import '../features/caregiver/data/auth/caregiver_token_store.dart';
 import '../features/elderly/data/api/health_event_api_service.dart';
 import 'upload_queue_service.dart';
@@ -23,8 +25,19 @@ class FifoUploadService {
   });
 
   Future<void> processQueue() async {
+    //additional protection against accidental Flutter upload triggers
+    if (MonitoringService.nativeVitals) {
+      debugPrint(
+        'Flutter FIFO skipped. '
+        'Native vital uploader is enabled.',
+      );
+
+      return;
+    }
+
     if (_isProcessing) {
       debugPrint('FIFO uploader already running.');
+
       return;
     }
 

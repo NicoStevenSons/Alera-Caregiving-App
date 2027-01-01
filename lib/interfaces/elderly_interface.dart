@@ -34,6 +34,8 @@ import '../services/help_request_notification.dart';
 import '../services/patient_nudge_notification.dart';
 import '../services/reminder_due_notification.dart';
 import '../Services/health_connect_refresh_service.dart';
+import '../Services/monitoring_service.dart';
+
 import '../features/elderly/data/api/activity_data_api_service.dart';
 import '../design_system/widgets/alera_snackbar.dart';
 
@@ -232,12 +234,17 @@ class _ElderlyInterfaceState extends State<ElderlyInterface>
   }
 
   Future<void> _processPendingQueue() async {
-    if (!AppConfig.enableBackend) return;
 
-    debugPrint('Checking pending upload queue...');
+  if (!AppConfig.enableBackend) return;
 
-    await fifoUploadService.processQueue();
+  if (MonitoringService.nativeVitals) {
+    debugPrint('Pending Flutter queue check skipped. ' 'Native uploader is enabled.',);
+    return;
   }
+
+  debugPrint('Checking pending upload queue...',);
+  await fifoUploadService.processQueue();
+}
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {

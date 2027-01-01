@@ -143,8 +143,12 @@ class WatchListenerController {
   }
 
   Future<void> _handleHeartRate(HeartRateData data) async {
+    //update the Flutter
     onHeartRateUpdated(data);
-
+    if (MonitoringService.nativeVitals) {
+      return;
+    }
+    //flutter fallback
     final int? bpm = data.bpm;
     final String? measuredAt = data.measuredAt;
 
@@ -153,6 +157,7 @@ class WatchListenerController {
         'Heart-rate reading not queued: '
         'invalid or still measuring.',
       );
+
       return;
     }
 
@@ -173,15 +178,17 @@ class WatchListenerController {
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();
     }
-
-  onHeartRateUpdated(data);
-  if (MonitoringService.nativeVitals) return;
-
   }
 
   Future<void> _handleSpO2(SpO2Data data) async {
+    // update the Flutter UI
     onSpO2Updated(data);
 
+    if (MonitoringService.nativeVitals) {
+      return;
+    }
+
+    //flutter fallback
     final double? percent = data.percent;
     final String? measuredAt = data.measuredAt;
 
@@ -227,9 +234,5 @@ class WatchListenerController {
     if (AppConfig.enableBackend) {
       await fifoUploadService.processQueue();
     }
-
-  onSpO2Updated(data);
-  if (MonitoringService.nativeVitals) return;
-
   }
 }

@@ -11,6 +11,8 @@ import 'features/elderly/services/reminder_notification_service.dart';
 import 'features/startup/presentation/alera_startup_screen.dart';
 import 'design_system/alera_colors.dart';
 
+import 'Services/monitoring_service.dart';
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -26,13 +28,22 @@ Future<void> _initializeAlera() async {
 
   await ReminderNotificationService.instance.initialize();
 
-  await Workmanager().registerPeriodicTask(
-    'alera-periodic-health-upload',
-    aleraBackgroundSyncTask,
-    frequency: const Duration(minutes: 15),
-    constraints: Constraints(networkType: NetworkType.connected),
-  );
-
+  if (MonitoringService.nativeVitals) {
+    //cancel the last Flutter vital uploader
+    await Workmanager().cancelByUniqueName('alera-periodic-health-upload');
+    debugPrint(
+      'Native vitals enabled. '
+      'Flutter periodic health upload cancelled.',
+    );
+  } else {
+    //preserve existing fallback
+    await Workmanager().registerPeriodicTask(
+      'alera-periodic-health-upload',
+      aleraBackgroundSyncTask,
+      frequency: const Duration(minutes: 15),
+      constraints: Constraints(networkType: NetworkType.connected),
+    );
+  }
   await Supabase.initialize(
     url: AppConfig.supabaseUrl,
     publishableKey: AppConfig.supabaseAnonKey,
@@ -73,7 +84,7 @@ class _AleraStartupGateState extends State<_AleraStartupGate> {
       await Future.wait([
         _initializeAlera(),
 
-        // Prevent an ugly split-second flash when startup is very fast.
+        //prevent an ugly split-second flash when startup is very fast
         Future<void>.delayed(const Duration(milliseconds: 850)),
       ]);
 
